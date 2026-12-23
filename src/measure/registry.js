@@ -1,0 +1,124 @@
+// Measurement panels. The Measure menu is built from this list; adding a
+// measurement means adding an entry here. See docs/adding-a-measurement.md.
+//
+// Entry: {
+//   id, title, hint,
+//   create(host) returns {
+//     body         DOM node shown in the panel
+//     update(ctx)  called when the range or the data changed, returns overlays
+//   }
+// }
+// host.refresh() asks for an update, e.g. after an option was changed.
+// ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
+import { chargeParts, durationParts, siParts } from '../core/format.js';
+import { el } from '../ui/dom.js';
+import { analyzeBaseLoad } from './baseload.js';
+import { analyzePeriodic } from './periodic.js';
+
+export function tile(label, parts, { main = false, title } = {}) {
+	return el('div', { class: `tile${main ? ' main' : ''}`, title },
+		el('span', { class: 'tile-label' }, label),
+		el('span', { class: 'tile-value' }, parts.number, el('span', { class: 'unit' }, ` ${parts.unit}`)));
+}
+
+const note = (text) => el('p', { class: 'note' }, text);
+
+function baseLoadPanel(host) {
+	let mode = 'auto';
+	const body = el('div');
+	return {
+		body,
+		update(ctx) {
+			if (ctx.source !== 'selection') {
+				body.replaceChildren(note('Select a range that starts and ends on the base load: hold Shift and drag, or touch, hold and drag.'));
+				return [];
+			}
+			const r = analyzeBaseLoad(ctx.recording, ctx.from, ctx.to, mode);
+			if (!r) {
+				body.replaceChildren(note('The range is too short.'));
+				return [];
+			}
+			const current = (v) => siParts(v, 'A');
+			const charge = (v) => chargeParts(v, ctx.chargeInAh);
+			const signed = (v) => { const p = current(Math.abs(v)); return { ...p, number: (v < 0 ? '−' : '+') + p.number }; };
+			const tiles = r.mode === 'step'
+				? [
+					tile('Step', signed(r.jump), { main: true }),
+					tile('Before', current(r.before)),
+					tile('After', current(r.after)),
+					tile('At', durationParts(r.at / ctx.recording.sampleRate)),
+				]
+				: [
+					tile('Charge above base', charge(r.extraCharge), { main: true }),
+					tile('Mean while active', current(r.activeMean), { title: 'Average above the base load while the activity lasts' }),
+					tile('Active time', durationParts(r.activeSeconds)),
+					tile('Peak above base', current(r.peak)),
+					tile('Base load', current(r.base), { title: 'Interpolated between both ends of the selection' }),
+					tile('Total charge', charge(r.totalCharge)),
+					ctx.voltage ? tile('Energy above base', siParts(r.extraCharge * ctx.voltage, 'J')) : null,
+				];
+			const other = r.mode === 'step' ? 'peak' : 'step';
+			body.replaceChildren(...[
+				el('div', { class: 'tiles' }, tiles.filter(Boolean)),
+				r.uneven ? el('p', { class: 'note warn' }, 'The range starts and ends at very different levels, so the base load is a guess. Move the edges to a quiet part before and after the activity.') : null,
+				el('p', { class: 'note' },
+					`Read as ${r.mode} (${mode === 'auto' ? 'detected' : 'chosen'}). `,
+					el('button', { type: 'button', class: 'link', onclick: () => { mode = other === r.detected ? 'auto' : other; host.refresh(); } }, `Read as ${other}`)),
+			].filter(Boolean));
+			return [{ type: 'line', points: r.line }];
+		},
+	};
+}
+
+function periodicPanel(host) {
+	let threshold; // undefined: automatic
+	const input = el('input', { type: 'number', min: '0', step: 'any', placeholder: 'auto', 'aria-label': 'Threshold in milliampere', onchange: () => {
+		const value = parseFloat(input.value);
+		threshold = value > 0 ? value / 1000 : undefined;
+		if (threshold === undefined) input.value = '';
+		host.refresh();
+	} });
+	const output = el('div');
+	const body = el('div', {}, output, el('label', { class: 'inline' }, 'Threshold ', input, ' mA'));
+	return {
+		body,
+		update(ctx) {
+			const r = analyzePeriodic(ctx.recording, ctx.from, ctx.to, { threshold });
+			if (!r) {
+				output.replaceChildren(note('The range is too short.'));
+				return [];
+			}
+			const level = { type: 'level', value: r.threshold, label: 'threshold' };
+			if (r.tooMany) {
+				output.replaceChildren(note('Too many events. Choose a shorter range or a higher threshold.'));
+				return [level];
+			}
+			const range = ctx.source === 'selection' ? 'selection' : 'window';
+			if (!r.groups.length) {
+				output.replaceChildren(note(`Fewer than three similar events in the ${range}. Show a longer time or change the threshold.`));
+			} else {
+				output.replaceChildren(...r.groups.map((g, i) => {
+					const jitter = durationParts(g.jitter, 3);
+					return el('section', { class: 'group' },
+						el('h4', {}, el('span', { class: 'group-mark', style: `--level:${i}` }), `Event ${String.fromCharCode(65 + i)}`,
+							el('span', { class: 'aside' }, `${g.count} in ${range}${g.missed ? `, ${g.missed} hidden or missing` : ''}`)),
+						el('div', { class: 'tiles' },
+							tile(g.regular ? 'Period' : 'Mean interval', durationParts(g.period, 5), { main: true }),
+							tile('Rate', siParts(g.frequency, 'Hz')),
+							tile('Jitter (RMS)', jitter),
+							tile('Length', durationParts(g.length)),
+							tile('Charge per event', chargeParts(g.charge, ctx.chargeInAh)),
+							tile('Peak', siParts(g.peak, 'A')),
+							tile('Share of average', siParts(g.meanCurrent, 'A'), { title: 'What these events add to the average current' })),
+						g.regular ? null : note('These events do not follow a steady rhythm.'));
+				}));
+			}
+			return [level, { type: 'spans', spans: r.events.map((e) => ({ from: e.start, to: e.end, group: e.group })) }];
+		},
+	};
+}
+
+export const MEASUREMENTS = [
+	{ id: 'baseload', title: 'Above base load', hint: 'Cost of one activity on top of a base load', create: baseLoadPanel },
+	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
+];

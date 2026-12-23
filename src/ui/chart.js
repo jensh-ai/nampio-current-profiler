@@ -1,0 +1,752 @@
+// Time chart on a canvas: current envelope and mean, logic channels, events,
+// selection, cursor and overlays of the measurement panels, plus the minimap.
+//
+// Positions on the time axis are sample indices (fractions allowed), so the
+// chart does not care about the sample rate except for labels.
+import { Emitter } from '../core/emitter.js';
+import { duration, si } from '../core/format.js';
+
+const LEFT = 62;
+const RIGHT = 10;
+const TOP = 16;
+const BOTTOM = 24;
+const LANE = 15;
+const MIN_SPAN = 20; // samples
+const LOG_FLOOR = 1e-7; // ampere, lower end of the logarithmic axis
+const LONG_PRESS_MS = 380;
+const WHEEL_STEP = 1.25;
+
+export class Chart extends Emitter {
+	recording = null;
+	view = { from: 0, to: 1e6 };
+	selection = null; // { from, to }
+	follow = true;
+	tool = 'pan'; // 'pan' | 'select', for devices without a shift key
+	yScale = 'linear';
+	yLock = null; // { min, max } or null for automatic
+	channels = 0; // bit mask of visible logic channels
+	overlays = []; // see #drawOverlay
+	#canvas;
+	#minimap;
+	#ctx;
+	#miniCtx;
+	#cursor = null;
+	#pointers = new Map();
+	#gesture = null;
+	#scheduled = false;
+	#size = { width: 0, height: 0 };
+	#y = { min: 0, max: 1e-3 };
+	#colors = {};
+
+	constructor(canvas, minimap) {
+		super();
+		this.#canvas = canvas;
+		this.#minimap = minimap;
+		this.#ctx = canvas.getContext('2d');
+		this.#miniCtx = minimap.getContext('2d');
+		this.readColors();
+		new ResizeObserver(() => this.redraw()).observe(canvas);
+		new ResizeObserver(() => this.redraw()).observe(minimap);
+		this.#listen();
+	}
+
+	readColors() {
+		const style = getComputedStyle(this.#canvas);
+		for (const name of ['trace', 'grid', 'axis', 'text', 'select', 'logic', 'overlay', 'event', 'screen', 'lost']) {
+			this.#colors[name] = style.getPropertyValue(`--${name}`).trim();
+		}
+		this.redraw();
+	}
+
+	get span() { return this.view.to - this.view.from; }
+	get maxSpan() { return Math.max(this.recording?.length ?? 0, (this.recording?.sampleRate ?? 1e5) * 10) * 1.05; }
+
+	setRecording(recording, span) {
+		this.recording = recording;
+		this.selection = null;
+		this.overlays = [];
+		this.view = { from: 0, to: span };
+		this.emit('selection', null);
+		this.emit('view', this.view);
+		this.redraw();
+	}
+
+	/** New samples have arrived. */
+	advance() {
+		if (this.follow && this.recording) this.#place(Math.max(this.span, this.recording.length) - this.span, this.span);
+		this.redraw();
+	}
+
+	setFollow(on) {
+		if (this.follow === on) return;
+		this.follow = on;
+		this.emit('follow', on);
+		if (on) this.advance();
+	}
+
+	setView(from, to, { keepFollow = false } = {}) {
+		if (!keepFollow) this.setFollow(false);
+		this.#place(from, to - from);
+		this.redraw();
+	}
+
+	/** Change the visible time, keeping the live edge or the centre in place. */
+	setSpan(span) {
+		if (this.follow) {
+			this.#place(Math.max(0, (this.recording?.length ?? 0) - span), span);
+			this.redraw();
+		} else {
+			const centre = (this.view.from + this.view.to) / 2;
+			this.setView(centre - span / 2, centre + span / 2);
+		}
+	}
+
+	fit() {
+		const length = this.recording?.length;
+		if (length) this.setView(0, length);
+	}
+
+	zoomToSelection() {
+		if (!this.selection) return;
+		const pad = (this.selection.to - this.selection.from) * 0.08;
+		this.setView(this.selection.from - pad, this.selection.to + pad);
+	}
+
+	zoom(factor, anchor = (this.view.from + this.view.to) / 2) {
+		const span = this.#limitSpan(this.span * factor);
+		if (this.follow) return this.setSpan(span);
+		const ratio = (anchor - this.view.from) / this.span;
+		this.setView(anchor - ratio * span, anchor + (1 - ratio) * span);
+	}
+
+	pan(fraction) {
+		const d = this.span * fraction;
+		this.setView(this.view.from + d, this.view.to + d);
+	}
+
+	setSelection(selection) {
+		if (selection) {
+			const from = Math.max(0, Math.round(Math.min(selection.from, selection.to)));
+			const to = Math.min(this.recording?.length ?? 0, Math.round(Math.max(selection.from, selection.to)));
+			selection = to > from ? { from, to } : null;
+		}
+		this.selection = selection;
+		this.emit('selection', selection);
+		this.redraw();
+	}
+
+	setYScale(scale) {
+		this.yScale = scale;
+		this.yLock = null;
+		this.emit('ylock', false);
+		this.redraw();
+	}
+
+	setYLock(on) {
+		this.yLock = on ? { ...this.#y } : null;
+		this.emit('ylock', on);
+		this.redraw();
+	}
+
+	redraw() {
+		if (this.#scheduled) return;
+		this.#scheduled = true;
+		requestAnimationFrame(() => {
+			this.#scheduled = false;
+			this.#draw();
+			this.#drawMinimap();
+		});
+	}
+
+	#limitSpan(span) { return Math.min(this.maxSpan, Math.max(MIN_SPAN, span)); }
+
+	#place(from, span) {
+		span = this.#limitSpan(span);
+		const length = this.recording?.length ?? 0;
+		// Never scroll the data out of sight.
+		from = Math.max(0, Math.min(from, Math.max(0, length - span)));
+		if (from === this.view.from && from + span === this.view.to) return;
+		this.view = { from, to: from + span };
+		this.emit('view', this.view);
+	}
+
+	// ---- geometry -------------------------------------------------------
+
+	get #plot() {
+		const lanes = popcount(this.channels) * LANE;
+		return {
+			left: LEFT, top: TOP,
+			width: Math.max(10, this.#size.width - LEFT - RIGHT),
+			height: Math.max(10, this.#size.height - TOP - BOTTOM - lanes - (lanes ? 6 : 0)),
+		};
+	}
+
+	#toIndex(x) { return this.view.from + ((x - LEFT) / this.#plot.width) * this.span; }
+	#toX(index) { return LEFT + ((index - this.view.from) / this.span) * this.#plot.width; }
+
+	#toY(value) {
+		const { top, height } = this.#plot;
+		const { min, max } = this.#y;
+		const f = this.yScale === 'log'
+			? (Math.log10(Math.max(value, LOG_FLOOR)) - Math.log10(min)) / (Math.log10(max) - Math.log10(min))
+			: (value - min) / (max - min);
+		return top + height * (1 - f);
+	}
+
+	// ---- drawing --------------------------------------------------------
+
+	#prepare(canvas, ctx) {
+		const ratio = devicePixelRatio || 1;
+		const width = canvas.clientWidth;
+		const height = canvas.clientHeight;
+		const w = Math.round(width * ratio);
+		const h = Math.round(height * ratio);
+		if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+		ctx.clearRect(0, 0, width, height);
+		return { width, height };
+	}
+
+	#draw() {
+		const ctx = this.#ctx;
+		this.#size = this.#prepare(this.#canvas, ctx);
+		if (!this.#size.width) return;
+		const plot = this.#plot;
+		const size = Math.max(1, this.span / plot.width);
+		const bins = this.recording?.length ? this.recording.bins(this.view.from, this.view.to, size) : null;
+		this.#updateYRange(bins);
+		ctx.font = '11px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+		this.#drawGrid(ctx, plot);
+		if (!bins) return;
+
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(plot.left, 0, plot.width, this.#size.height);
+		ctx.clip();
+		this.#drawLost(ctx, plot, bins);
+		this.#drawTrace(ctx, bins);
+		for (const overlay of this.overlays) this.#drawOverlay(ctx, plot, overlay);
+		this.#drawEvents(ctx, plot);
+		this.#drawSelection(ctx, plot);
+		this.#drawLogic(ctx, plot, bins);
+		ctx.restore();
+		this.#drawLaneLabels(ctx, plot);
+		this.#drawCursor(ctx, plot);
+	}
+
+	#updateYRange(bins) {
+		if (this.yLock) { this.#y = this.yLock; return; }
+		let min = Infinity;
+		let max = -Infinity;
+		for (let b = 0; b < (bins?.length ?? 0); b++) {
+			if (bins.max[b] > max) max = bins.max[b];
+			if (bins.min[b] < min) min = bins.min[b];
+		}
+		if (this.yScale === 'log') {
+			const top = 10 ** Math.ceil(Math.log10(Math.max(max, LOG_FLOOR * 10) * 1.1));
+			const bottom = 10 ** Math.floor(Math.log10(Math.max(min, LOG_FLOOR) * 1.0001));
+			this.#y = { min: Math.min(bottom, top / 100), max: top };
+			return;
+		}
+		if (!(max > 0)) max = 1e-6;
+		// Whole grid steps keep the axis calm while the data changes.
+		const step = niceStep(max * 1.06, 5);
+		this.#y = { min: min < -0.05 * max ? Math.floor(min / step) * step : 0, max: Math.ceil((max * 1.06) / step) * step };
+	}
+
+	#drawGrid(ctx, plot) {
+		const c = this.#colors;
+		ctx.lineWidth = 1;
+		ctx.textBaseline = 'middle';
+		ctx.textAlign = 'right';
+		for (const value of this.#yTicks()) {
+			const y = Math.round(this.#toY(value)) + 0.5;
+			ctx.strokeStyle = c.grid;
+			line(ctx, plot.left, y, plot.left + plot.width, y);
+			ctx.fillStyle = c.text;
+			ctx.fillText(tickLabel(value, this.#y.max, this.yScale), plot.left - 6, y);
+		}
+		const rate = this.recording?.sampleRate ?? 1e5;
+		const step = timeStep(this.span / rate, plot.width / 100);
+		ctx.textBaseline = 'top';
+		ctx.textAlign = 'center';
+		const labelY = this.#size.height - BOTTOM + 7;
+		for (let k = Math.ceil(this.view.from / rate / step - 1e-9); k * step * rate <= this.view.to + 1e-6; k++) {
+			const x = Math.round(this.#toX(k * step * rate)) + 0.5;
+			ctx.strokeStyle = c.grid;
+			line(ctx, x, plot.top, x, this.#size.height - BOTTOM);
+			if (x < plot.left + 14 || x > plot.left + plot.width - 22) continue;
+			ctx.fillStyle = c.text;
+			ctx.fillText(timeLabel(k * step, step), x, labelY);
+		}
+		ctx.strokeStyle = c.axis;
+		ctx.strokeRect(plot.left + 0.5, plot.top + 0.5, plot.width - 1, plot.height - 1);
+	}
+
+	#yTicks() {
+		const { min, max } = this.#y;
+		if (this.yScale === 'log') {
+			const ticks = [];
+			for (let e = Math.ceil(Math.log10(min) - 1e-9); e <= Math.log10(max) + 1e-9; e++) ticks.push(10 ** e);
+			return ticks;
+		}
+		const step = niceStep(max - min, Math.max(2, Math.floor(this.#plot.height / 55)));
+		const ticks = [];
+		for (let k = Math.ceil(min / step - 1e-9); k * step <= max * (1 + 1e-9); k++) ticks.push(k * step);
+		return ticks;
+	}
+
+	#drawLost(ctx, plot, bins) {
+		ctx.fillStyle = this.#colors.lost;
+		for (let b = 0; b < bins.length; b++) {
+			if (bins.mean[b] === bins.mean[b]) continue;
+			const x = this.#toX((bins.first + b) * bins.size);
+			ctx.fillRect(x, plot.top, Math.max(1, this.#toX((bins.first + b + 1) * bins.size) - x), plot.height);
+		}
+	}
+
+	#drawTrace(ctx, bins) {
+		const xOf = (b) => this.#toX((bins.first + b + 0.5) * bins.size);
+		ctx.save();
+		ctx.beginPath();
+		const plot = this.#plot;
+		ctx.rect(plot.left, plot.top, plot.width, plot.height);
+		ctx.clip();
+		ctx.strokeStyle = this.#colors.trace;
+		if (bins.size > 1.5) {
+			// Envelope from minimum to maximum, one column per pixel.
+			ctx.globalAlpha = 0.42;
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			for (let b = 0; b < bins.length; b++) {
+				if (bins.mean[b] !== bins.mean[b]) continue;
+				const x = xOf(b);
+				const top = this.#toY(bins.max[b]);
+				ctx.moveTo(x, top);
+				ctx.lineTo(x, Math.max(top + 1, this.#toY(bins.min[b])));
+			}
+			ctx.stroke();
+			ctx.globalAlpha = 1;
+		}
+		ctx.lineWidth = 1.4;
+		ctx.lineJoin = 'round';
+		ctx.beginPath();
+		let pen = false;
+		for (let b = 0; b < bins.length; b++) {
+			const v = bins.mean[b];
+			if (v !== v) { pen = false; continue; }
+			if (pen) ctx.lineTo(xOf(b), this.#toY(v));
+			else ctx.moveTo(xOf(b), this.#toY(v));
+			pen = true;
+		}
+		ctx.stroke();
+		if (this.#plot.width / bins.length > 9) {
+			ctx.fillStyle = this.#colors.trace;
+			for (let b = 0; b < bins.length; b++) {
+				if (bins.mean[b] === bins.mean[b]) ctx.fillRect(xOf(b) - 1.5, this.#toY(bins.mean[b]) - 1.5, 3, 3);
+			}
+		}
+		ctx.restore();
+	}
+
+	/**
+	 * Overlays of the measurement panels:
+	 *   { type: 'line', points: [{ index, value }] }
+	 *   { type: 'level', value, label }
+	 *   { type: 'spans', spans: [{ from, to, group }] }
+	 */
+	#drawOverlay(ctx, plot, overlay) {
+		ctx.strokeStyle = ctx.fillStyle = this.#colors.overlay;
+		ctx.lineWidth = 1.5;
+		if (overlay.type === 'line') {
+			ctx.setLineDash([6, 4]);
+			ctx.beginPath();
+			overlay.points.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](this.#toX(p.index), this.#toY(p.value)));
+			ctx.stroke();
+		} else if (overlay.type === 'level') {
+			const y = this.#toY(overlay.value);
+			if (y > plot.top && y < plot.top + plot.height) {
+				ctx.setLineDash([2, 4]);
+				line(ctx, plot.left, y, plot.left + plot.width, y);
+				ctx.textAlign = 'right';
+				ctx.textBaseline = 'bottom';
+				ctx.fillText(overlay.label, plot.left + plot.width - 4, y - 2);
+			}
+		} else if (overlay.type === 'spans') {
+			for (const s of overlay.spans) {
+				if (s.to < this.view.from || s.from > this.view.to) continue;
+				const x = this.#toX(s.from);
+				// One height per group makes the kinds of events distinguishable.
+				ctx.fillRect(x, plot.top + 3 + (s.group ?? 4) * 5, Math.max(2, this.#toX(s.to) - x), 3);
+			}
+		}
+		ctx.setLineDash([]);
+	}
+
+	#drawEvents(ctx, plot) {
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'top';
+		ctx.fillStyle = ctx.strokeStyle = this.#colors.event;
+		ctx.lineWidth = 1;
+		let free = -Infinity;
+		for (const event of this.recording.events) {
+			const x = Math.round(this.#toX(event.index)) + 0.5;
+			if (x < plot.left - 200 || x > plot.left + plot.width) continue;
+			ctx.setLineDash([3, 3]);
+			line(ctx, x, 2, x, plot.top + plot.height);
+			ctx.setLineDash([]);
+			if (x > free) {
+				ctx.fillText(event.label, x + 4, 2);
+				free = x + ctx.measureText(event.label).width + 10;
+			}
+		}
+	}
+
+	#drawSelection(ctx, plot) {
+		if (!this.selection) return;
+		const a = this.#toX(this.selection.from);
+		const b = this.#toX(this.selection.to);
+		const bottom = this.#size.height - BOTTOM;
+		ctx.fillStyle = this.#colors.select;
+		ctx.globalAlpha = 0.16;
+		ctx.fillRect(a, plot.top, b - a, bottom - plot.top);
+		ctx.globalAlpha = 1;
+		for (const x of [a, b]) {
+			ctx.fillRect(x - 0.75, plot.top, 1.5, bottom - plot.top);
+			ctx.fillRect(x - 3, plot.top + plot.height / 2 - 12, 6, 24);
+		}
+		const text = duration((this.selection.to - this.selection.from) / this.recording.sampleRate);
+		const middle = (Math.max(a, plot.left) + Math.min(b, plot.left + plot.width)) / 2;
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'bottom';
+		if (b > plot.left && a < plot.left + plot.width) ctx.fillText(text, middle, plot.top + plot.height - 5);
+	}
+
+	#drawLogic(ctx, plot, bins) {
+		if (!this.channels) return;
+		ctx.strokeStyle = ctx.fillStyle = this.#colors.logic;
+		ctx.lineWidth = 1.2;
+		let lane = 0;
+		for (let n = 0; n < 8; n++) {
+			if (!((this.channels >> n) & 1)) continue;
+			const top = plot.top + plot.height + 6 + lane++ * LANE;
+			const high = top + 2.5;
+			const low = top + LANE - 3.5;
+			ctx.beginPath();
+			let previous = null;
+			for (let b = 0; b < bins.length; b++) {
+				const h = (bins.high[b] >> n) & 1;
+				const l = (bins.low[b] >> n) & 1;
+				const x = this.#toX((bins.first + b) * bins.size);
+				if (!h && !l) { previous = null; continue; }
+				const next = this.#toX((bins.first + b + 1) * bins.size);
+				if (h && l) {
+					ctx.moveTo((x + next) / 2, high);
+					ctx.lineTo((x + next) / 2, low);
+					previous = null;
+					continue;
+				}
+				const y = h ? high : low;
+				if (previous === null) ctx.moveTo(x, y);
+				else if (previous !== y) ctx.lineTo(x, y);
+				ctx.lineTo(next, y);
+				previous = y;
+			}
+			ctx.stroke();
+		}
+	}
+
+	#drawLaneLabels(ctx, plot) {
+		if (!this.channels) return;
+		ctx.fillStyle = this.#colors.logic;
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+		let lane = 0;
+		for (let n = 0; n < 8; n++) {
+			if ((this.channels >> n) & 1) ctx.fillText(`D${n}`, plot.left - 6, plot.top + plot.height + 6 + lane++ * LANE + LANE / 2);
+		}
+	}
+
+	#drawCursor(ctx, plot) {
+		if (!this.#cursor || this.#gesture) return;
+		const { x } = this.#cursor;
+		if (x < plot.left || x > plot.left + plot.width) return;
+		const index = this.#toIndex(x);
+		const size = Math.max(1, this.span / plot.width);
+		const s = this.recording.stats(Math.floor(index), Math.floor(index) + Math.max(1, Math.round(size)));
+		if (!s) return;
+		ctx.strokeStyle = this.#colors.text;
+		ctx.globalAlpha = 0.6;
+		line(ctx, Math.round(x) + 0.5, plot.top, Math.round(x) + 0.5, this.#size.height - BOTTOM);
+		ctx.globalAlpha = 1;
+		const time = Math.floor(index) / this.recording.sampleRate;
+		const text = [`${si(s.mean, 'A')}`, time < 60 ? `${time.toFixed(5)} s` : duration(time)];
+		if (size > 1.5) text.splice(1, 0, `max ${si(s.max, 'A')}`);
+		const width = Math.max(...text.map((t) => ctx.measureText(t).width)) + 14;
+		const left = x + 12 + width > plot.left + plot.width ? x - 12 - width : x + 12;
+		const top = Math.min(Math.max(plot.top + 4, this.#cursor.y - 30), plot.top + plot.height - text.length * 14 - 12);
+		ctx.fillStyle = this.#colors.screen;
+		ctx.strokeStyle = this.#colors.axis;
+		ctx.beginPath();
+		ctx.rect(left, top, width, text.length * 14 + 8);
+		ctx.fill();
+		ctx.stroke();
+		ctx.fillStyle = this.#colors.text;
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'top';
+		text.forEach((t, i) => ctx.fillText(t, left + 7, top + 5 + i * 14));
+	}
+
+	#drawMinimap() {
+		const ctx = this.#miniCtx;
+		const { width, height } = this.#prepare(this.#minimap, ctx);
+		const length = this.recording?.length;
+		if (!length || !width) return;
+		const inner = width - LEFT - RIGHT;
+		const total = Math.max(length, this.view.to);
+		const x = (index) => LEFT + (index / total) * inner;
+		const bins = this.recording.bins(0, length, Math.max(1, total / inner));
+		let max = 1e-6;
+		for (const v of bins.max) if (v > max) max = v;
+		const y = (v) => {
+			const f = this.yScale === 'log' ? Math.log10(Math.max(v, LOG_FLOOR) / LOG_FLOOR) / Math.log10(max / LOG_FLOOR) : v / max;
+			return height - 2 - Math.max(0, f) * (height - 5);
+		};
+		ctx.strokeStyle = this.#colors.trace;
+		ctx.globalAlpha = 0.75;
+		ctx.lineWidth = 1;
+		ctx.beginPath();
+		for (let b = 0; b < bins.length; b++) {
+			if (bins.max[b] !== bins.max[b]) continue;
+			const px = x((bins.first + b + 0.5) * bins.size);
+			ctx.moveTo(px, y(bins.max[b]) - 0.5);
+			ctx.lineTo(px, y(bins.min[b]) + 0.5);
+		}
+		ctx.stroke();
+		ctx.globalAlpha = 1;
+		if (this.selection) {
+			ctx.fillStyle = this.#colors.select;
+			ctx.globalAlpha = 0.45;
+			ctx.fillRect(x(this.selection.from), 0, Math.max(1.5, x(this.selection.to) - x(this.selection.from)), height);
+			ctx.globalAlpha = 1;
+		}
+		const a = x(this.view.from);
+		const b = x(Math.min(total, this.view.to));
+		ctx.fillStyle = this.#colors.screen;
+		ctx.globalAlpha = 0.62;
+		ctx.fillRect(LEFT, 0, a - LEFT, height);
+		ctx.fillRect(b, 0, LEFT + inner - b, height);
+		ctx.globalAlpha = 1;
+		ctx.strokeStyle = this.#colors.text;
+		const w = Math.max(4, b - a);
+		ctx.strokeRect(Math.min(a, LEFT + inner - w) + 0.5, 0.5, w - 1, height - 1);
+	}
+
+	// ---- interaction ----------------------------------------------------
+
+	#listen() {
+		const canvas = this.#canvas;
+		canvas.addEventListener('pointerdown', (e) => this.#down(e));
+		canvas.addEventListener('pointermove', (e) => this.#move(e));
+		canvas.addEventListener('pointerup', (e) => this.#up(e));
+		canvas.addEventListener('pointercancel', (e) => this.#up(e, true));
+		canvas.addEventListener('pointerleave', () => { this.#cursor = null; this.redraw(); });
+		canvas.addEventListener('contextmenu', (e) => { if (this.#gesture) e.preventDefault(); });
+		canvas.addEventListener('dblclick', () => (this.selection ? this.zoomToSelection() : this.fit()));
+		canvas.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });
+
+		let dragging = null;
+		const jump = (e) => {
+			const box = this.#minimap.getBoundingClientRect();
+			const total = Math.max(this.recording.length, this.view.to);
+			const index = ((e.clientX - box.left - LEFT) / (box.width - LEFT - RIGHT)) * total;
+			if (dragging === null) dragging = index > this.view.from && index < this.view.to ? index - this.view.from : this.span / 2;
+			this.setView(index - dragging, index - dragging + this.span);
+		};
+		this.#minimap.addEventListener('pointerdown', (e) => {
+			if (!this.recording?.length) return;
+			this.#minimap.setPointerCapture(e.pointerId);
+			dragging = null;
+			jump(e);
+		});
+		this.#minimap.addEventListener('pointermove', (e) => { if (dragging !== null) jump(e); });
+		for (const type of ['pointerup', 'pointercancel']) this.#minimap.addEventListener(type, () => { dragging = null; });
+	}
+
+	#position(e) {
+		const box = this.#canvas.getBoundingClientRect();
+		return { x: e.clientX - box.left, y: e.clientY - box.top };
+	}
+
+	#down(e) {
+		if (!this.recording?.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+		const p = this.#position(e);
+		try { this.#canvas.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+		this.#pointers.set(e.pointerId, p);
+		if (this.#pointers.size === 2) {
+			clearTimeout(this.#gesture?.timer);
+			const [a, b] = [...this.#pointers.values()];
+			this.#gesture = { type: 'pinch', left: this.#toIndex(Math.min(a.x, b.x)), right: this.#toIndex(Math.max(a.x, b.x)) };
+			return;
+		}
+		if (this.#pointers.size > 2) return;
+		const edge = this.#edgeAt(p.x, e.pointerType === 'mouse' ? 6 : 16);
+		if (edge) {
+			this.#gesture = { type: 'select', anchor: edge === 'from' ? this.selection.to : this.selection.from, moved: true };
+		} else if (e.shiftKey || this.tool === 'select') {
+			this.#gesture = { type: 'select', anchor: this.#toIndex(p.x), start: p, moved: false };
+		} else {
+			this.#gesture = { type: 'pan', start: p, view: { ...this.view }, moved: false };
+			if (e.pointerType !== 'mouse') {
+				this.#gesture.timer = setTimeout(() => {
+					if (this.#gesture?.type !== 'pan' || this.#gesture.moved) return;
+					navigator.vibrate?.(15);
+					this.#gesture = { type: 'select', anchor: this.#toIndex(p.x), start: p, moved: false };
+				}, LONG_PRESS_MS);
+			}
+		}
+	}
+
+	#move(e) {
+		const p = this.#position(e);
+		this.#cursor = e.pointerType === 'mouse' ? p : null;
+		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
+		const g = this.#gesture;
+		if (!g) {
+			this.#canvas.style.cursor = this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.redraw();
+			return;
+		}
+		if (g.type === 'pinch') {
+			if (this.#pointers.size < 2) return;
+			const xs = [...this.#pointers.values()].map((q) => q.x).sort((a, b) => a - b);
+			const distance = Math.max(20, xs.at(-1) - xs[0]);
+			const span = this.#limitSpan(((g.right - g.left) / distance) * this.#plot.width);
+			const centre = (g.left + g.right) / 2;
+			const at = ((xs[0] + xs.at(-1)) / 2 - LEFT) / this.#plot.width;
+			this.setView(centre - at * span, centre + (1 - at) * span);
+			return;
+		}
+		if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < 4) return;
+		g.moved = true;
+		clearTimeout(g.timer);
+		if (g.type === 'pan') {
+			this.#canvas.style.cursor = 'grabbing';
+			const d = ((g.start.x - p.x) / this.#plot.width) * (g.view.to - g.view.from);
+			this.setView(g.view.from + d, g.view.to + d);
+		} else {
+			this.setSelection({ from: g.anchor, to: this.#toIndex(p.x) });
+		}
+	}
+
+	#up(e, cancelled = false) {
+		this.#pointers.delete(e.pointerId);
+		const g = this.#gesture;
+		if (!g) return;
+		clearTimeout(g.timer);
+		if (g.type === 'pinch') {
+			// Wait until both fingers are up; the remaining one must not pan.
+			if (this.#pointers.size === 0) this.#gesture = null;
+			return;
+		}
+		this.#gesture = null;
+		if (!g.moved && !cancelled && this.selection) {
+			const index = this.#toIndex(this.#position(e).x);
+			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);
+		}
+		this.redraw();
+	}
+
+	#edgeAt(x, tolerance) {
+		if (!this.selection) return null;
+		const a = Math.abs(x - this.#toX(this.selection.from));
+		const b = Math.abs(x - this.#toX(this.selection.to));
+		if (Math.min(a, b) > tolerance) return null;
+		return a < b ? 'from' : 'to';
+	}
+
+	#wheel(e) {
+		if (!this.recording?.length) return;
+		e.preventDefault();
+		const p = this.#position(e);
+		if (e.altKey) {
+			this.#zoomY(e.deltaY < 0 ? 1 / WHEEL_STEP : WHEEL_STEP, p.y);
+			return;
+		}
+		// Horizontal movement, from a track pad or a tilting wheel, scrolls.
+		if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.ctrlKey && !e.shiftKey) {
+			const d = (e.deltaX / this.#plot.width) * this.span;
+			this.setView(this.view.from + d, this.view.to + d);
+			return;
+		}
+		const delta = e.deltaY || e.deltaX;
+		if (!delta) return;
+		// Mouse wheels report large steps, track pads many small ones.
+		const factor = Math.abs(delta) >= 50 || e.deltaMode !== 0 ? (delta < 0 ? 1 / WHEEL_STEP : WHEEL_STEP) : 1.01 ** delta;
+		this.zoom(factor, this.#toIndex(Math.min(Math.max(p.x, LEFT), LEFT + this.#plot.width)));
+	}
+
+	#zoomY(factor, y) {
+		const { top, height } = this.#plot;
+		const f = Math.min(1, Math.max(0, 1 - (y - top) / height));
+		const { min, max } = this.#y;
+		if (this.yScale === 'log') {
+			const a = Math.log10(min), b = Math.log10(max), at = a + f * (b - a);
+			this.yLock = { min: 10 ** Math.max(-9, at - (at - a) * factor), max: 10 ** Math.min(1, at + (b - at) * factor) };
+		} else {
+			const at = min + f * (max - min);
+			this.yLock = { min: Math.max(Math.min(0, min), at - (at - min) * factor), max: Math.min(5, at + (max - at) * factor) };
+		}
+		this.emit('ylock', true);
+		this.redraw();
+	}
+}
+
+function line(ctx, x0, y0, x1, y1) {
+	ctx.beginPath();
+	ctx.moveTo(x0, y0);
+	ctx.lineTo(x1, y1);
+	ctx.stroke();
+}
+
+function popcount(v) {
+	let n = 0;
+	for (; v; v &= v - 1) n++;
+	return n;
+}
+
+export function niceStep(range, count) {
+	const raw = range / count;
+	const magnitude = 10 ** Math.floor(Math.log10(raw));
+	const f = raw / magnitude;
+	return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * magnitude;
+}
+
+const LONG_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400];
+
+export function timeStep(seconds, count) {
+	const raw = seconds / Math.max(1, count);
+	return raw <= 1 ? niceStep(seconds, Math.max(1, count)) : (LONG_STEPS.find((s) => s >= raw) ?? Math.ceil(raw / 86400) * 86400);
+}
+
+/** Axis label with just enough digits to tell neighbouring ticks apart. */
+export function timeLabel(seconds, step) {
+	const digits = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
+	if (seconds < 60) {
+		if (digits > 3 && seconds < 1) return `${(seconds * 1000).toFixed(digits - 3)} ms`;
+		return `${seconds.toFixed(digits)} s`;
+	}
+	const whole = Math.floor(seconds + 1e-9);
+	const h = Math.floor(whole / 3600);
+	const m = Math.floor((whole % 3600) / 60);
+	const rest = (seconds - h * 3600 - m * 60).toFixed(digits).padStart(digits ? digits + 3 : 2, '0');
+	return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
+}
+
+function tickLabel(value, max, scale) {
+	if (value === 0) return '0';
+	// On a linear axis all ticks share the unit of the largest one.
+	const reference = scale === 'log' ? value : max;
+	const [factor, unit] = [[1, 'A'], [1e-3, 'mA'], [1e-6, 'µA'], [1e-9, 'nA']].find(([f]) => Math.abs(reference) >= f * 0.9995) ?? [1e-9, 'nA'];
+	return `${Number((value / factor).toPrecision(4))} ${unit}`;
+}

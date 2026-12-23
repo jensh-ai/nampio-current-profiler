@@ -1,0 +1,13 @@
+{
+	"name": "nampio-current-profiler",
+	"version": "0.1.0",
+	"description": "Browser-based current profiler for the Nordic PPK2 (independent project)",
+	"license": "GPL-3.0-only",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test test/*.test.js",
+		"start": "node scripts/serve.mjs",
+		"build": "node scripts/build-site.mjs"
+	}
+}

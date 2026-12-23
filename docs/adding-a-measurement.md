@@ -1,0 +1,42 @@
+# Adding a measurement
+
+A measurement has two parts:
+
+1. **Analysis** in `src/measure/<name>.js`: a function that takes a
+   `Recording` and a range and returns plain numbers in SI base units. No DOM
+   access. Add tests with a synthetic signal to `test/measure.test.js`.
+2. **Panel** in `src/measure/registry.js`: an entry in `MEASUREMENTS`. The
+   *Measure* menu is built from this list.
+
+```js
+function examplePanel(host) {
+	const body = el('div');
+	return {
+		body,
+		update({ recording, from, to, source, voltage, chargeInAh }) {
+			const s = recording.stats(from, to);
+			body.replaceChildren(el('div', { class: 'tiles' }, tile('Crest factor', siParts(s.max / s.mean, ''))));
+			return []; // overlays for the chart
+		},
+	};
+}
+```
+
+`update()` runs whenever the range changes and about twice per second while
+measuring. The range is the selection if there is one, otherwise the window;
+`source` tells which. Call `host.refresh()` after an option of the panel has
+changed.
+
+Useful methods of `Recording`:
+
+| Method | Result |
+| --- | --- |
+| `stats(from, to)` | exact `min`, `max`, `mean`, `charge`, `seconds`, `lost` |
+| `bins(from, to, size, true)` | arrays `min`, `max`, `mean` per `size` samples |
+| `at(index)`, `slice(from, to)` | single samples, copies |
+
+Do not loop over all samples of a long range; reduce it with `bins()` first
+and refine where needed, as `periodic.js` does.
+
+Overlays: `{ type: 'line', points }`, `{ type: 'level', value, label }`,
+`{ type: 'spans', spans }`, see `#drawOverlay` in `src/ui/chart.js`.

@@ -1,0 +1,638 @@
+// Application: connects device, recording, storage, chart and panels.
+import { Decimator, Recording } from './core/recording.js';
+import { RecordingStore } from './core/storage.js';
+import { Settings } from './core/settings.js';
+import { bytes, chargeParts, duration, durationParts, si, siParts } from './core/format.js';
+import { DEVICE_TYPES, deviceType } from './devices/registry.js';
+import { estimateCsvSize, exportCsv } from './io/csv.js';
+import { IMPORT_ACCEPT, download, exportNampio, exportPpk2, fileName, importFile } from './io/files.js';
+import { MEASUREMENTS, tile } from './measure/registry.js';
+import { Chart } from './ui/chart.js';
+import { aboutDialog, calibrationDialog, firmwareDialog } from './ui/dialogs.js';
+import { $, attachMenu, dialog, el, menuItem, menuTitle, toast } from './ui/dom.js';
+import { watchForUpdates } from './ui/updates.js';
+
+const SPANS = [[0.01, '10 ms'], [0.1, '100 ms'], [1, '1 s'], [10, '10 s'], [60, '1 min'], [600, '10 min']];
+const RATES = [100000, 50000, 20000, 10000, 5000, 1000, 100];
+const VOLTAGE_LIMITS = [1.8, 3.6, 5];
+const VOLTAGE_STEP = 0.1;
+// Five bytes per sample plus summaries; small devices get a smaller limit.
+const MAX_SAMPLES = (navigator.deviceMemory ?? 8) <= 4 ? 40e6 : 100e6;
+const LARGE_CSV = 200e6;
+
+const settings = new Settings();
+const chart = new Chart($('#chart'), $('#minimap'));
+const store = new RecordingStore((error) =>
+	toast(`The recording can no longer be backed up in the browser (${error.message}). Save it as a file when you are done.`, { level: 'warning' }));
+
+let device = null;
+let recording = null;
+let decimator = null;
+let saved = true; // the recording exists as a file, or there is nothing to lose
+let connecting = false;
+let wakeLock = null;
+const panels = new Map(); // id -> { node, instance }
+
+// ---- device ------------------------------------------------------------
+
+async function connect(type) {
+	if (connecting) return;
+	connecting = true;
+	renderDevice();
+	try {
+		const next = await type.connect(); // first, it needs the user gesture
+		await disconnect();
+		await openDevice(next);
+		if (next.info.simulated) {
+			await next.setPower(true);
+			if (saved || !recording) await start();
+		}
+	} catch (error) {
+		// Closing the browser's chooser is not an error.
+		if (error.name !== 'NotFoundError') toast(error.message, { level: 'error' });
+	} finally {
+		connecting = false;
+		renderDevice();
+	}
+}
+
+/** Use an instrument that was permitted before, without asking. */
+async function reconnectKnown() {
+	if (!settings.get('autoConnect')) return;
+	connecting = true;
+	renderDevice();
+	outer: for (const type of DEVICE_TYPES) {
+		for (const candidate of (await type.known?.().catch(() => [])) ?? []) {
+			try {
+				await openDevice(candidate);
+				break outer;
+			} catch {
+				// Not plugged in, in use, or the silent second port: try the next one.
+			}
+		}
+	}
+	connecting = false;
+	renderDevice();
+}
+
+async function openDevice(next) {
+	next.on('samples', (samples) => receive(next, samples));
+	next.on('state', () => { if (next === device) renderDevice(); });
+	next.on('notice', ({ level, text }) => toast(text, { level }));
+	next.on('closed', ({ reason }) => {
+		if (next !== device) return;
+		device = null;
+		if (reason) {
+			toast(`${reason} The recording up to now is kept.`, { level: 'error' });
+			finishRecording();
+		}
+		renderDevice();
+	});
+	await next.open();
+	device = next;
+	next.setSpikeFilter(settings.get('spikeFilter'));
+	// The saved voltage is set, but the output always starts switched off: the
+	// target on the table may be a different one than last time.
+	await next.setVoltage(Math.min(settings.get('voltage'), settings.get('voltageLimit')));
+	await next.setMode(settings.get('mode'));
+	next.queryFirmware({ interactive: false }).catch(() => {});
+	if (next.info.calibrationWarnings?.length) {
+		toast('Some calibration values of this instrument look unusual.', { level: 'warning', action: { label: 'Show', run: () => calibrationDialog(next) } });
+	}
+}
+
+async function disconnect() {
+	if (!device) return;
+	const old = device;
+	if (old.state.sampling) await stop();
+	await old.close();
+}
+
+/** Run a device command and report failure instead of losing it. */
+async function command(action) {
+	if (!device) return;
+	try {
+		await action(device);
+	} catch (error) {
+		toast(error.message, { level: 'error' });
+	}
+	renderDevice();
+}
+
+async function setVoltage(value) {
+	const range = device?.capabilities.voltage ?? { min: 0.8, max: 5 };
+	const limit = Math.min(range.max, settings.get('voltageLimit'));
+	const box = $('#voltageBox');
+	if (!Number.isFinite(value) || value < range.min - 1e-9 || value > limit + 1e-9) {
+		box.classList.add('invalid');
+		setTimeout(() => box.classList.remove('invalid'), 1200);
+		if (value > limit) toast(`The voltage limit is ${limit.toFixed(1)} V. You can change it in Setup.`, { level: 'warning' });
+		renderDevice();
+		return;
+	}
+	const volt = Math.round(value * 100) / 100;
+	settings.set('voltage', volt);
+	await command((d) => d.setVoltage(volt));
+	if (device?.state.sampling && recording) {
+		recording.meta.voltage = volt;
+		recording.addEvent('voltage', `${volt.toFixed(2)} V`);
+	}
+	renderDevice();
+}
+
+async function setOutput(on) {
+	await command((d) => d.setPower(on));
+	if (device?.state.sampling) recording?.addEvent('output', on ? 'on' : 'off');
+}
+
+// ---- recording -----------------------------------------------------------
+
+async function start() {
+	if (!device || device.state.sampling) return;
+	if (recording?.length && !saved && settings.get('confirmReplace')) {
+		const answer = await dialog(
+			'Replace the current recording?',
+			el('p', {}, `It is ${duration(recording.duration)} long and has not been saved as a file.`),
+			[{ label: 'Cancel', value: null }, { label: 'Replace', value: 'replace' }, { label: 'Save first', value: 'save', primary: true }],
+		);
+		if (!answer || !device) return;
+		if (answer === 'save') await saveNative();
+	}
+	const native = device.capabilities.sampleRate;
+	const rate = Math.min(native, settings.get('sampleRate'));
+	decimator = new Decimator(Math.max(1, Math.round(native / rate)));
+	recording = new Recording({
+		sampleRate: native / decimator.factor,
+		startTime: Date.now(),
+		voltage: device.state.voltage,
+		mode: device.state.mode,
+		device: { name: device.info.name, simulated: device.info.simulated, firmware: device.info.firmware?.version ?? null },
+		calibration: device.info.calibration ?? null,
+	});
+	saved = false;
+	store.attach(recording);
+	chart.setRecording(recording, settings.get('span') * recording.sampleRate);
+	chart.setFollow(true);
+	const mode = device.capabilities.modes.find((m) => m.id === device.state.mode);
+	if (mode?.sourcesPower && !device.state.power) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
+	await command((d) => d.start());
+	wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+	renderAll();
+}
+
+async function stop() {
+	await command((d) => d.stop());
+	await finishRecording();
+}
+
+async function finishRecording() {
+	wakeLock?.release().catch(() => {});
+	wakeLock = null;
+	renderAll();
+	await store.finish();
+}
+
+function receive(source, samples) {
+	if (source !== device || !recording) return;
+	const { current, logic } = decimator.push(samples.current, samples.logic);
+	if (!current.length) return;
+	const room = MAX_SAMPLES - recording.length;
+	recording.append(current.subarray(0, room), logic.subarray(0, room));
+	chart.advance();
+	scheduleReadouts();
+	if (recording.length >= MAX_SAMPLES && device.state.sampling) {
+		stop();
+		toast('The recording has reached its maximum length and was stopped. A lower sample rate allows longer recordings.', { level: 'warning' });
+	}
+}
+
+function show(next, { asSaved }) {
+	recording = next;
+	saved = asSaved;
+	chart.setRecording(recording, recording.length);
+	chart.setFollow(false);
+	chart.fit();
+	renderAll();
+}
+
+async function saveNative() {
+	await exporting(async () => {
+		download(await exportNampio(recording), fileName(recording, 'nampio'));
+		saved = true;
+	});
+}
+
+async function exporting(job) {
+	const done = toast('Writing the file …', { action: { label: 'Hide', run() {}, sticky: true } });
+	try {
+		await job();
+	} catch (error) {
+		toast(`Saving failed: ${error.message}`, { level: 'error' });
+	} finally {
+		done();
+	}
+}
+
+async function saveCsv(range) {
+	const { from, to } = range;
+	const size = estimateCsvSize(to - from);
+	if (size > LARGE_CSV) {
+		const go = await dialog('Write a very large CSV file?', el('p', {}, `About ${bytes(size)}. Many programs cannot open that. Select a shorter range or record at a lower sample rate.`), [{ label: 'Cancel', value: false }, { label: 'Write it', value: true, primary: true }]);
+		if (!go) return;
+	}
+	await exporting(async () => download(exportCsv(recording, { from, to }), fileName(recording, 'csv')));
+}
+
+async function loadFile(file) {
+	if (!file) return;
+	if (device?.state.sampling) return toast('Stop the measurement before opening a file.', { level: 'warning' });
+	if (recording?.length && !saved) {
+		const go = await dialog('Replace the current recording?', el('p', {}, 'It has not been saved as a file.'), [{ label: 'Cancel', value: false }, { label: 'Replace', value: true, primary: true }]);
+		if (!go) return;
+	}
+	const done = toast(`Opening ${file.name} …`, { action: { label: 'Hide', run() {}, sticky: true } });
+	try {
+		const next = await importFile(file);
+		if (!next.length) throw new Error('The recording is empty.');
+		store.attach(next);
+		show(next, { asSaved: true });
+		await store.finish();
+	} catch (error) {
+		toast(`${file.name} could not be opened. ${error.message}`, { level: 'error' });
+	} finally {
+		done();
+	}
+}
+
+function savePicture() {
+	const source = $('#chart');
+	const canvas = el('canvas');
+	canvas.width = source.width;
+	canvas.height = source.height;
+	const ctx = canvas.getContext('2d');
+	ctx.fillStyle = getComputedStyle(source).getPropertyValue('--screen');
+	ctx.fillRect(0, 0, canvas.width, canvas.height);
+	ctx.drawImage(source, 0, 0);
+	canvas.toBlob((blob) => blob && download(blob, fileName(recording, 'png')));
+}
+
+// ---- read-outs and panels --------------------------------------------------
+
+let readoutTimer = null;
+let panelsDue = 0;
+
+function scheduleReadouts() {
+	readoutTimer ??= setTimeout(() => {
+		readoutTimer = null;
+		renderReadouts();
+		// Analysing is more work than averaging, so it runs less often while live.
+		const now = performance.now();
+		if (!device?.state.sampling || now > panelsDue) {
+			renderPanels();
+			panelsDue = performance.now() + Math.max(400, (performance.now() - now) * 8);
+		}
+	}, 80);
+}
+
+function statTiles(range) {
+	const s = recording && range ? recording.stats(range.from, range.to) : null;
+	const volt = recording?.meta.voltage;
+	const inAh = settings.get('chargeInAh');
+	return [
+		tile('Average', siParts(s?.mean, 'A'), { main: true }),
+		tile('Max', siParts(s?.max, 'A')),
+		tile('Min', siParts(s?.min, 'A')),
+		tile('Time', durationParts(s ? s.seconds : NaN)),
+		tile('Charge', chargeParts(s?.charge, inAh)),
+		volt ? tile('Energy', siParts(s ? s.charge * volt : NaN, 'J'), { title: `At ${volt.toFixed(2)} V` }) : null,
+	].filter(Boolean);
+}
+
+function renderReadouts() {
+	$('#readWindow .tiles').replaceChildren(...statTiles(chart.view));
+	const selection = $('#readSelection');
+	selection.classList.toggle('active', !!chart.selection);
+	if (chart.selection) {
+		selection.replaceChildren(
+			el('h3', {}, 'Selection',
+				el('button', { type: 'button', class: 'link', onclick: () => chart.zoomToSelection() }, 'Zoom'),
+				el('button', { type: 'button', class: 'link', onclick: () => chart.setSelection(null) }, 'Clear')),
+			el('div', { class: 'tiles' }, statTiles(chart.selection)));
+	} else {
+		const touch = matchMedia('(pointer: coarse)').matches;
+		selection.replaceChildren(el('h3', {}, 'Selection'), el('p', { class: 'note' }, touch ? 'Touch, hold and drag on the chart to measure a range.' : 'Hold Shift and drag on the chart to measure a range.'));
+	}
+	const lost = recording?.length ? recording.stats(0, recording.length).lost : 0;
+	$('#statusRight').textContent = recording?.length
+		? `${duration(recording.duration)} · ${siParts(recording.sampleRate, 'S/s', 3).number} ${siParts(recording.sampleRate, 'S/s').unit}${lost ? ` · ${lost} lost` : ''}`
+		: '';
+}
+
+function renderPanels() {
+	const overlays = [];
+	for (const { node, instance } of panels.values()) {
+		$('.waiting', node).hidden = !!recording?.length;
+		instance.body.hidden = !recording?.length;
+	}
+	if (recording?.length) {
+		const range = chart.selection ?? { from: Math.max(0, chart.view.from), to: Math.min(recording.length, chart.view.to) };
+		const ctx = {
+			recording, from: range.from, to: range.to,
+			source: chart.selection ? 'selection' : 'window',
+			voltage: recording.meta.voltage,
+			chargeInAh: settings.get('chargeInAh'),
+		};
+		for (const { instance } of panels.values()) overlays.push(...(instance.update(ctx) ?? []));
+	}
+	if (overlays.length || chart.overlays.length) {
+		chart.overlays = overlays;
+		chart.redraw();
+	}
+}
+
+function togglePanel(id, open = !panels.has(id)) {
+	if (open && !panels.has(id)) {
+		const type = MEASUREMENTS.find((m) => m.id === id);
+		if (!type) return;
+		const instance = type.create({ refresh: renderPanels });
+		const node = el('section', { class: 'panel' },
+			el('header', {}, el('h3', {}, type.title), el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => togglePanel(id, false) }, '×')),
+			el('p', { class: 'note waiting' }, 'Waiting for data.'), instance.body);
+		panels.set(id, { node, instance });
+		$('#panels').append(node);
+	} else if (!open && panels.has(id)) {
+		panels.get(id).node.remove();
+		panels.delete(id);
+	}
+	$('#panels').hidden = panels.size === 0;
+	settings.set('panels', [...panels.keys()]);
+	renderPanels();
+}
+
+// ---- rendering ---------------------------------------------------------------
+
+function pressed(node, on) { node.setAttribute('aria-pressed', String(!!on)); }
+
+function renderDevice() {
+	const state = device?.state;
+	const capabilities = device?.capabilities;
+	$('#connectLabel').textContent = connecting ? 'Connecting …' : (device?.info.name ?? 'Connect');
+	$('#lampLink').className = `lamp${connecting ? ' busy' : device ? ' on' : ''}`;
+
+	const firmware = $('#firmware');
+	firmware.hidden = !device || (!capabilities.firmwareQuery && !device.info.simulated);
+	firmware.textContent = device?.info.simulated ? 'simulated' : device?.info.firmware?.version ? `FW ${device.info.firmware.version}` : 'FW ?';
+	firmware.classList.toggle('older', device?.info.firmware?.status === 'older');
+	firmware.title = device?.info.simulated ? 'This is not a real measurement' : (device?.info.firmware?.detail ?? 'Read the firmware version');
+
+	const modes = $('#modes');
+	const list = capabilities?.modes ?? [{ id: 'source', label: 'Source meter' }, { id: 'ampere', label: 'Ampere meter' }];
+	const activeMode = state?.mode ?? settings.get('mode');
+	modes.replaceChildren(...list.map((mode) => el('button', {
+		type: 'button', title: mode.label, disabled: !!state?.sampling, 'aria-pressed': String(mode.id === activeMode),
+		onclick: () => { settings.set('mode', mode.id); command((d) => d.setMode(mode.id)); renderDevice(); },
+	}, mode.label.replace(' meter', ''))));
+
+	const input = $('#voltage');
+	if (document.activeElement !== input) input.value = (state?.voltage ?? settings.get('voltage')).toFixed(2);
+	$('#voltageBox').title = activeMode === 'ampere' ? 'Voltage of your external supply; used for calibration and energy' : 'Voltage supplied to the target';
+
+	const output = $('#output');
+	output.disabled = !device;
+	pressed(output, state?.power);
+	$('#outputState').textContent = state?.power ? 'on' : 'off';
+	$('#lampOutput').className = `lamp${state?.power ? ' hot' : ''}`;
+
+	const run = $('#run');
+	run.disabled = !device;
+	run.classList.toggle('running', !!state?.sampling);
+	$('#runLabel').textContent = state?.sampling ? 'Stop' : 'Start';
+
+	$('#status').textContent = device
+		? `${device.info.name}${device.info.simulated ? ' (simulated)' : ''}: ${state.sampling ? 'measuring' : 'ready'}`
+		: recording?.length ? 'Not connected, showing the last recording' : 'Not connected';
+}
+
+function renderAll() {
+	renderDevice();
+	$('#empty').hidden = !!recording;
+	$('#marker').disabled = !recording?.length && !device?.state.sampling;
+	pressed($('#live'), chart.follow);
+	scheduleReadouts();
+}
+
+function renderSpans() {
+	const rate = recording?.sampleRate ?? settings.get('sampleRate');
+	$('#spans').replaceChildren(...SPANS.map(([seconds, label]) => el('button', {
+		type: 'button', 'aria-pressed': String(Math.abs(chart.span / rate / seconds - 1) < 0.001),
+		onclick: () => { settings.set('span', seconds); chart.setSpan(seconds * rate); renderSpans(); },
+	}, label)));
+}
+
+// ---- menus ---------------------------------------------------------------------
+
+function connectMenu() {
+	const items = [menuTitle('Instrument')];
+	for (const type of DEVICE_TYPES) {
+		const reason = type.available();
+		items.push(menuItem(type.label, () => connect(type), { hint: reason === true ? type.hint : reason, disabled: reason !== true }));
+	}
+	if (device) {
+		items.push(menuTitle(device.info.name));
+		if (device.capabilities.calibration) items.push(menuItem('Calibration …', () => calibrationDialog(device), { hint: 'Show and back up the stored values' }));
+		if (device.capabilities.firmwareQuery) items.push(menuItem('Firmware version …', () => firmwareDialog(device)));
+		items.push(menuItem('Disconnect', () => disconnect().then(renderAll), { hint: 'Switches the output off' }));
+	}
+	return items;
+}
+
+function fileMenu() {
+	const none = !recording?.length;
+	const busy = !!device?.state.sampling;
+	const all = none ? null : { from: 0, to: recording.length };
+	const visible = none ? null : { from: Math.max(0, Math.floor(chart.view.from)), to: Math.min(recording.length, Math.ceil(chart.view.to)) };
+	const size = (range) => (range ? `about ${bytes(estimateCsvSize(range.to - range.from))}` : undefined);
+	return [
+		menuItem('Open …', () => { $('#filePicker').accept = IMPORT_ACCEPT; $('#filePicker').click(); }, { hint: '.nampio or .ppk2, or drop a file here', disabled: busy }),
+		menuTitle('Save'),
+		menuItem('Recording', saveNative, { hint: '.nampio, everything included', disabled: none || busy }),
+		menuItem('For Nordic Power Profiler', () => exporting(async () => { download(await exportPpk2(recording), fileName(recording, 'ppk2')); saved = true; }), { hint: '.ppk2', disabled: none || busy }),
+		menuTitle('CSV'),
+		menuItem('Everything', () => saveCsv(all), { hint: size(all), disabled: none || busy }),
+		menuItem('Window', () => saveCsv(visible), { hint: size(visible), disabled: none || busy }),
+		menuItem('Selection', () => saveCsv(chart.selection), { hint: size(chart.selection) ?? 'nothing selected', disabled: none || busy || !chart.selection }),
+		menuTitle('Picture'),
+		menuItem('Chart as PNG', savePicture, { disabled: none }),
+	];
+}
+
+function measureMenu() {
+	return MEASUREMENTS.map((m) => menuItem(m.title, () => togglePanel(m.id), { hint: m.hint, checked: panels.has(m.id) }));
+}
+
+function setupMenu(refresh) {
+	const toggle = (label, key, hint) => menuItem(label, () => settings.set(key, !settings.get(key)), { hint, checked: settings.get(key) });
+	const select = (key, options, label) => {
+		const node = el('select', { 'aria-label': label, onchange: () => settings.set(key, Number(node.value)) },
+			options.map(([value, text]) => el('option', { value: String(value), selected: settings.get(key) === value }, text)));
+		return node;
+	};
+	const maxLength = (rate) => duration(MAX_SAMPLES / rate, 3);
+	return [
+		menuTitle('Recording'),
+		el('label', { class: 'menu-row' }, 'Samples per second', select('sampleRate', RATES.map((r) => [r, `${r.toLocaleString('en')} (max ${maxLength(r)})`]), 'Samples per second')),
+		el('label', { class: 'menu-row' }, 'Voltage limit', select('voltageLimit', VOLTAGE_LIMITS.map((v) => [v, `${v.toFixed(1)} V`]), 'Voltage limit')),
+		toggle('Smooth range switching', 'spikeFilter', 'Suppresses spikes when the instrument changes its range'),
+		menuTitle('Logic channels'),
+		el('div', { class: 'menu-channels' }, Array.from({ length: 8 }, (_, n) => el('button', {
+			type: 'button', 'aria-pressed': String(!!((settings.get('digitalChannels') >> n) & 1)),
+			onclick: () => { settings.set('digitalChannels', settings.get('digitalChannels') ^ (1 << n)); refresh(); },
+		}, `D${n}`))),
+		menuTitle('Display'),
+		toggle('Charge in ampere hours', 'chargeInAh', 'Instead of coulomb'),
+		menuItem('Dark case', () => settings.set('theme', settings.get('theme') === 'dark' ? 'light' : 'dark'), { checked: settings.get('theme') === 'dark' }),
+		menuTitle('Behaviour'),
+		toggle('Reconnect automatically', 'autoConnect', 'To an instrument you allowed before'),
+		toggle('Ask before replacing a recording', 'confirmReplace'),
+	];
+}
+
+// ---- wiring ----------------------------------------------------------------------
+
+async function toggleFullscreen() {
+	const node = $('#workspace');
+	if (document.fullscreenElement) return document.exitFullscreen();
+	if (node.classList.contains('maximized')) return node.classList.remove('maximized');
+	try {
+		await node.requestFullscreen();
+	} catch {
+		node.classList.add('maximized'); // e.g. on an iPhone
+	}
+}
+
+function applyTheme() {
+	document.documentElement.dataset.theme = settings.get('theme');
+	chart.readColors();
+}
+
+function addMarker() {
+	if (!recording) return;
+	const count = recording.events.filter((e) => e.type === 'marker').length;
+	recording.addEvent('marker', `M${count + 1}`, chart.selection && !device?.state.sampling ? chart.selection.from : recording.length);
+	store.flush();
+	chart.redraw();
+}
+
+function wire() {
+	attachMenu($('#connect'), connectMenu);
+	attachMenu($('#fileMenu'), fileMenu);
+	attachMenu($('#measureMenu'), measureMenu);
+	attachMenu($('#setupMenu'), setupMenu);
+	$('#firmware').addEventListener('click', () => { if (device && !device.info.simulated) firmwareDialog(device); });
+	$('#emptyConnect').addEventListener('click', () => connect(deviceType('ppk2')));
+	$('#emptyDemo').addEventListener('click', () => connect(deviceType('demo')));
+	const availability = deviceType('ppk2').available();
+	if (availability !== true) {
+		$('#emptyConnect').disabled = true;
+		$('#emptyNote').textContent = availability;
+	}
+
+	const voltage = $('#voltage');
+	const parsed = () => parseFloat(voltage.value.replace(',', '.'));
+	voltage.addEventListener('change', () => { const value = parsed(); voltage.blur(); setVoltage(value); });
+	voltage.addEventListener('focus', () => voltage.select());
+	voltage.addEventListener('keydown', (e) => { if (e.key === 'Enter') voltage.blur(); });
+	const stepVoltage = (direction) => {
+		const limit = settings.get('voltageLimit');
+		const now = device?.state.voltage ?? settings.get('voltage');
+		const next = Math.round((now + direction * VOLTAGE_STEP) * 100) / 100;
+		// From an odd value go to the limit first instead of refusing.
+		setVoltage(direction > 0 && now < limit ? Math.min(limit, next) : direction < 0 && now > 0.8 ? Math.max(0.8, next) : next);
+	};
+	$('#voltUp').addEventListener('click', () => stepVoltage(1));
+	$('#voltDown').addEventListener('click', () => stepVoltage(-1));
+	$('#output').addEventListener('click', () => setOutput(!device.state.power));
+	$('#run').addEventListener('click', () => (device?.state.sampling ? stop() : start()));
+
+	$('#fit').addEventListener('click', () => chart.fit());
+	$('#live').addEventListener('click', () => chart.setFollow(!chart.follow));
+	$('#tool').addEventListener('click', () => { chart.tool = chart.tool === 'pan' ? 'select' : 'pan'; pressed($('#tool'), chart.tool === 'select'); });
+	$('#marker').addEventListener('click', addMarker);
+	$('#ylock').addEventListener('click', () => chart.setYLock(!chart.yLock));
+	$('#ylog').addEventListener('click', () => settings.set('yScale', settings.get('yScale') === 'log' ? 'linear' : 'log'));
+	$('#fullscreen').addEventListener('click', toggleFullscreen);
+	$('#about').addEventListener('click', aboutDialog);
+
+	chart.on('view', () => { renderSpans(); scheduleReadouts(); });
+	chart.on('selection', scheduleReadouts);
+	chart.on('follow', (on) => pressed($('#live'), on));
+	chart.on('ylock', (on) => pressed($('#ylock'), on));
+
+	settings.on('yScale', (scale) => { chart.setYScale(scale); pressed($('#ylog'), scale === 'log'); });
+	settings.on('theme', applyTheme);
+	settings.on('digitalChannels', (mask) => { chart.channels = mask; chart.redraw(); });
+	settings.on('chargeInAh', scheduleReadouts);
+	settings.on('spikeFilter', (on) => device?.setSpikeFilter(on));
+	settings.on('voltageLimit', (limit) => { if ((device?.state.voltage ?? settings.get('voltage')) > limit) setVoltage(limit); });
+	settings.on('sampleRate', () => { if (device?.state.sampling) toast('The new sample rate applies to the next recording.'); });
+
+	$('#filePicker').addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; });
+	addEventListener('dragover', (e) => e.preventDefault());
+	addEventListener('drop', (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
+	addEventListener('keydown', (e) => {
+		if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, select, textarea, dialog')) return;
+		// Somebody who works with the keyboard expects Space to press the focused button.
+		if (e.key === ' ' && e.target.matches?.('button:focus-visible')) return;
+		const action = {
+			' ': () => { if (device) $('#run').click(); },
+			ArrowLeft: () => chart.pan(-0.2),
+			ArrowRight: () => chart.pan(0.2),
+			'+': () => chart.zoom(0.8),
+			'-': () => chart.zoom(1.25),
+			0: () => chart.fit(),
+			l: () => chart.setFollow(true),
+			m: addMarker,
+			f: toggleFullscreen,
+			o: () => { if (device) setOutput(!device.state.power); },
+			Escape: () => { if (chart.selection) chart.setSelection(null); else $('#workspace').classList.remove('maximized'); },
+		}[e.key];
+		if (!action) return;
+		e.preventDefault();
+		action();
+	});
+
+	addEventListener('beforeunload', (e) => { if (device?.state.sampling && !device.info.simulated) e.preventDefault(); });
+	addEventListener('pagehide', () => { store.flush(); device?.close(); });
+	addEventListener('visibilitychange', async () => {
+		// The browser drops the wake lock whenever the page is hidden.
+		if (!document.hidden && device?.state.sampling) wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+	});
+	navigator.serial?.addEventListener('connect', () => { if (!device && !connecting) reconnectKnown(); });
+}
+
+async function main() {
+	chart.yScale = settings.get('yScale');
+	chart.channels = settings.get('digitalChannels');
+	pressed($('#ylog'), chart.yScale === 'log');
+	chart.view = { from: 0, to: settings.get('span') * settings.get('sampleRate') };
+	applyTheme();
+	wire();
+	renderSpans();
+	renderAll();
+	for (const id of settings.get('panels')) togglePanel(id, true);
+	try {
+		const previous = await store.restore();
+		if (previous && !recording) {
+			store.adopt(previous);
+			show(previous, { asSaved: !!previous.meta.device?.simulated });
+			toast(`Restored the last recording (${duration(previous.duration)}, ${si(previous.stats(0, previous.length).mean, 'A')} on average).`);
+		}
+	} catch {
+		// No storage: everything works, only the backup is missing.
+	}
+	await reconnectKnown();
+	watchForUpdates();
+}
+
+main();

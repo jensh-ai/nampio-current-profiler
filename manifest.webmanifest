@@ -1,0 +1,11 @@
+{
+	"name": "Nampio current profiler",
+	"short_name": "Nampio",
+	"description": "Browser-based current profiler for the Nordic PPK2",
+	"start_url": "./",
+	"scope": "./",
+	"display": "standalone",
+	"background_color": "#d6d4cc",
+	"theme_color": "#d6d4cc",
+	"icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

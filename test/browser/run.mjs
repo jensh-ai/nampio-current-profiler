@@ -1,0 +1,291 @@
+// End-to-end check in a real browser, including a PPK2 emulated behind the
+// Web Serial and WebUSB interfaces. Not part of `npm test`, because it needs
+// Playwright, which this project deliberately does not depend on:
+//   NODE_PATH=$(npm root -g) node test/browser/run.mjs
+// Screenshots are written to test/browser/out/.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const PORT = 8123;
+const URL_ = `http://localhost:${PORT}/`;
+const OUT = new URL('./out/', import.meta.url).pathname;
+mkdirSync(OUT, { recursive: true });
+
+// Runs in the page before the app: a fake serial port and USB device.
+function emulateHardware() {
+	const log = (window.__sent = []);
+	class FakePort {
+		constructor(silent) { this.silent = silent; }
+		getInfo() { return { usbVendorId: 0x1915, usbProductId: 0xc00a }; }
+		async open() {
+			const { Ppk2Simulator, SIMULATED_METADATA } = await import('/src/devices/ppk2/simulator.js');
+			const { parseMetadata } = await import('/src/devices/ppk2/protocol.js');
+			const { sensorNode } = await import('/src/devices/demo/signal.js');
+			const sim = (this.sim = new Ppk2Simulator(sensorNode(), parseMetadata(SIMULATED_METADATA).calibration));
+			this.readable = new ReadableStream({
+				start: (controller) => {
+					this.controller = controller;
+					// Odd packet sizes, as they can come from the USB stack
+					sim.onData = (data) => { for (let i = 0; i < data.length; i += 1021) controller.enqueue(data.slice(i, i + 1021)); };
+				},
+			});
+			this.writable = new WritableStream({ write: (data) => { log.push([...data]); if (!this.silent) return sim.write(data); } });
+		}
+		async setSignals() {}
+		async close() { this.sim?.close(); this.readable = null; }
+		unplug() { this.sim.close(); const c = this.controller; this.readable = null; c.error(new DOMException('gone', 'NetworkError')); }
+	}
+	const serial = new EventTarget();
+	window.__port = new FakePort(false);
+	window.__granted = [];
+	serial.getPorts = async () => window.__granted;
+	serial.requestPort = async () => (window.__choose ?? (() => window.__port))();
+	window.FakePort = FakePort;
+	Object.defineProperty(navigator, 'serial', { value: serial });
+	window.__usb = [];
+	const usbDevice = {
+		vendorId: 0x1915, productId: 0xc00a,
+		configuration: { interfaces: [{ interfaceNumber: 0, alternates: [{ interfaceClass: 2, interfaceSubclass: 2, interfaceProtocol: 1 }] }, { interfaceNumber: 4, alternates: [{ interfaceClass: 255, interfaceSubclass: 1, interfaceProtocol: 1 }] }] },
+		open: async () => {}, close: async () => {}, claimInterface: async () => {}, releaseInterface: async () => {},
+		controlTransferIn: async (setup) => { window.__usb.push(setup); return { status: 'ok', data: new DataView(new TextEncoder().encode('power_profiler_kit_2 1.2.4-db16a94\0').buffer) }; },
+	};
+	Object.defineProperty(navigator, 'usb', { value: { getDevices: async () => [], requestDevice: async () => usbDevice } });
+}
+
+const server = spawn(process.execPath, ['scripts/serve.mjs', String(PORT)], { stdio: ['ignore', 'pipe', 'inherit'] });
+await new Promise((resolve) => server.stdout.once('data', resolve));
+const browser = await chromium.launch({ executablePath: process.env.CHROME });
+const problems = [];
+
+async function open(options = {}, { hardware = false } = {}) {
+	const context = await browser.newContext({ viewport: { width: 1360, height: 820 }, acceptDownloads: true, ...options });
+	const page = await context.newPage();
+	page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+	page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
+	if (hardware) await page.addInitScript(emulateHardware);
+	await page.goto(URL_);
+	return { context, page };
+}
+const text = (page, selector) => page.locator(selector).first().innerText();
+// innerWidth grows with the content on mobile, so compare with the real screen
+const wide = (page) => page.evaluate((width) => document.documentElement.scrollWidth - width, page.viewportSize().width);
+
+const steps = {
+	async 'demo: records, follows, measures'() {
+		const { context, page } = await open();
+		await page.screenshot({ path: `${OUT}start.png` });
+		await page.click('#emptyDemo');
+		await page.waitForFunction(() => /[4-9]\.\d+ s/.test(document.querySelector('#statusRight').textContent), null, { timeout: 15000 });
+		assert.match(await text(page, '#readWindow'), /Average/);
+		assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true');
+		await page.click('#setupMenu');
+		for (const n of ['D0', 'D1', 'D2']) await page.click(`.menu-channels button:text-is("${n}")`);
+		await page.keyboard.press('Escape');
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Periodic events")');
+		await page.waitForSelector('.panel .group', { timeout: 8000 });
+		await page.waitForTimeout(6000);
+		await page.click('#run');
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start');
+		await page.click('#fit');
+		await page.click('#ylog');
+		await page.waitForTimeout(800);
+		assert.match(await text(page, '.panel .group'), /Period\s*250\.0\d* ms/);
+		await page.screenshot({ path: `${OUT}demo-periodic.png` });
+		await page.click('#ylog');
+
+		// Zoom with the wheel, select with shift + drag
+		const box = await page.locator('#chart').boundingBox();
+		await page.mouse.move(box.x + box.width * 0.5, box.y + 100);
+		for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -120);
+		await page.keyboard.down('Shift');
+		await page.mouse.move(box.x + box.width * 0.3, box.y + 100);
+		await page.mouse.down();
+		await page.mouse.move(box.x + box.width * 0.6, box.y + 120, { steps: 5 });
+		await page.mouse.up();
+		await page.keyboard.up('Shift');
+		await page.waitForSelector('#readSelection.active');
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Above base load")');
+		await page.waitForTimeout(500);
+		assert.match(await text(page, '#panels'), /Charge above base|Step/);
+		await page.screenshot({ path: `${OUT}demo-selection.png` });
+
+		// Export and import both formats, then reload
+		for (const [label, extension] of [['Recording', 'nampio'], ['For Nordic Power Profiler', 'ppk2']]) {
+			await page.click('#fileMenu');
+			const [file] = await Promise.all([page.waitForEvent('download'), page.click(`.menu-item:has-text("${label}")`)]);
+			const path = `${OUT}export.${extension}`;
+			await file.saveAs(path);
+			assert.ok(readFileSync(path).length > 10000);
+			const before = await text(page, '#statusRight');
+			await page.setInputFiles('#filePicker', path);
+			await page.waitForTimeout(1500);
+			assert.equal(await text(page, '#statusRight'), before);
+		}
+		const before = await text(page, '#statusRight');
+		await page.reload();
+		await page.waitForFunction((t) => document.querySelector('#statusRight').textContent === t, before, { timeout: 8000 });
+		assert.equal(await page.locator('.panel').count(), 2);
+		await context.close();
+	},
+
+	async 'hardware: connect, supply, measure, firmware'() {
+		const { context, page } = await open({}, { hardware: true });
+		await page.fill('#voltage', '1,8');
+		await page.press('#voltage', 'Enter');
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Nordic PPK2")');
+		await page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'PPK2');
+		let sent = await page.evaluate(() => window.__sent);
+		// The saved voltage is set and the output stays off
+		assert.deepEqual(sent.at(0), [0x07]);
+		assert.deepEqual(sent.at(1), [0x19]);
+		assert.ok(sent.some((c) => c[0] === 0x0d && ((c[1] << 8) | c[2]) === 1800));
+		assert.ok(!sent.some((c) => c[0] === 0x0c && c[1] === 1));
+		assert.equal(await page.getAttribute('#output', 'aria-pressed'), 'false');
+
+		await page.fill('#voltage', '4.5'); // above the limit of 3.6 V
+		await page.press('#voltage', 'Enter');
+		sent = await page.evaluate(() => window.__sent);
+		assert.ok(!sent.some((c) => c[0] === 0x0d && ((c[1] << 8) | c[2]) > 3600));
+		assert.equal(await page.inputValue('#voltage'), '1.80');
+
+		await page.click('#output');
+		await page.click('#run');
+		await page.waitForTimeout(3000);
+		const status = await text(page, '#statusRight');
+		assert.ok(parseFloat(status) > 2 && !status.includes('lost'), status);
+
+		await page.click('#firmware');
+		await page.click('.dialog button:has-text("Read version")');
+		await page.waitForSelector('.dialog:has-text("db16a94")');
+		await page.screenshot({ path: `${OUT}firmware.png` });
+		await page.click('.dialog button:has-text("Close")');
+		assert.equal(await text(page, '#firmware'), 'FW 1.2.4');
+		assert.deepEqual((await page.evaluate(() => window.__usb)).map((s) => s.request), [8]);
+
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Calibration")');
+		await page.waitForSelector('.dialog table');
+		await page.screenshot({ path: `${OUT}calibration.png` });
+		await page.click('.dialog button:has-text("Close")');
+
+		await page.evaluate(() => window.__port.unplug());
+		await page.waitForSelector('.toast.error:has-text("unplugged")');
+		assert.equal(await text(page, '#connectLabel'), 'Connect');
+		assert.ok(parseFloat(await text(page, '#statusRight')) > 2);
+		await context.close();
+	},
+
+	async 'hardware: wrong port, then automatic reconnect past it'() {
+		const { context, page } = await open({}, { hardware: true });
+		await page.evaluate(() => { window.__choose = () => new window.FakePort(true); });
+		await page.click('#emptyConnect');
+		await page.waitForSelector('.toast.error:has-text("two serial ports")', { timeout: 10000 });
+		await page.evaluate(() => {
+			window.__granted = [new window.FakePort(true), window.__port];
+			navigator.serial.dispatchEvent(new Event('connect'));
+		});
+		await page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'PPK2', null, { timeout: 12000 });
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Disconnect")');
+		await page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'Connect');
+		assert.deepEqual(await page.evaluate(() => window.__sent.at(-1)), [0x0c, 0]);
+		await context.close();
+	},
+
+	async 'tablet and phone layouts'() {
+		for (const [name, viewport] of Object.entries({ tablet: { width: 820, height: 1180 }, 'tablet-wide': { width: 1180, height: 820 }, phone: { width: 390, height: 844 }, 'phone-wide': { width: 844, height: 390 }, small: { width: 320, height: 640 } })) {
+			const { context, page } = await open({ viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+			await page.click('#emptyDemo');
+			await page.click('#measureMenu');
+			await page.click('.menu-item:has-text("Periodic events")');
+			await page.waitForTimeout(4500);
+			assert.ok((await wide(page)) <= 0, `${name} is wider than the screen by ${await wide(page)}`);
+			await page.screenshot({ path: `${OUT}${name}.png`, fullPage: name.startsWith('phone') });
+			if (name === 'phone') {
+				await page.click('#run');
+				// Two fingers zoom in, touch and hold selects
+				const box = await page.locator('#chart').boundingBox();
+				const cdp = await context.newCDPSession(page);
+				const y = box.y + 100;
+				const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: xs.map((x, id) => ({ x: box.x + x, y, id })) });
+				const spanBefore = await text(page, '#readWindow .tile:nth-child(4)');
+				await touch('touchStart', 170, 230);
+				for (let i = 1; i <= 5; i++) await touch('touchMove', 170 - i * 15, 230 + i * 15);
+				await touch('touchEnd');
+				await page.waitForTimeout(300);
+				assert.notEqual(await text(page, '#readWindow .tile:nth-child(4)'), spanBefore);
+				await touch('touchStart', 120);
+				await page.waitForTimeout(550);
+				for (let i = 1; i <= 5; i++) await touch('touchMove', 120 + i * 25);
+				await touch('touchEnd');
+				await page.waitForSelector('#readSelection.active');
+				await page.screenshot({ path: `${OUT}phone-selection.png` });
+			}
+			await context.close();
+		}
+	},
+
+	async 'published site: works offline, updates only on request'() {
+		const build = (id) => execFileSync(process.execPath, ['scripts/build-site.mjs', id]);
+		build('one');
+		const site = spawn(process.execPath, ['scripts/serve.mjs', String(PORT + 1), '_site'], { stdio: ['ignore', 'pipe', 'inherit'] });
+		await new Promise((resolve) => site.stdout.once('data', resolve));
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+		const buildId = () => page.evaluate(async () => (await import('./src/version.js')).BUILD_ID);
+		try {
+			await page.goto(`http://localhost:${PORT + 1}/`);
+			await page.evaluate(() => navigator.serviceWorker.ready);
+			await context.setOffline(true);
+			await page.reload();
+			await page.click('#emptyDemo');
+			await page.waitForFunction(() => document.querySelector('#statusRight').textContent !== '');
+			await context.setOffline(false);
+			build('two');
+			await page.reload();
+			await page.waitForSelector('.toast:has-text("new version")');
+			assert.equal(await buildId(), 'one');
+			await Promise.all([page.waitForNavigation(), page.click('.toast button:has-text("Switch")')]);
+			assert.equal(await buildId(), 'two');
+		} finally {
+			await context.close();
+			site.kill();
+		}
+	},
+
+	async 'full screen shows the chart only'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(2500);
+		await page.click('#fullscreen');
+		await page.waitForTimeout(700);
+		await page.screenshot({ path: `${OUT}fullscreen.png` });
+		assert.equal(await page.locator('.controls').isVisible() && await page.evaluate(() => !document.fullscreenElement), false);
+		await context.close();
+	},
+};
+
+let failed = 0;
+const only = process.argv[2];
+for (const [name, step] of Object.entries(steps)) {
+	if (only && !name.includes(only)) continue;
+	try {
+		await step();
+		if (problems.length) throw new Error(problems.splice(0).join('\n'));
+		console.log(`ok   ${name}`);
+	} catch (error) {
+		failed++;
+		problems.length = 0;
+		console.log(`FAIL ${name}\n     ${error.stack.split('\n').slice(0, 6).join('\n     ')}`);
+	}
+}
+await browser.close();
+server.kill();
+process.exit(failed ? 1 : 0);
