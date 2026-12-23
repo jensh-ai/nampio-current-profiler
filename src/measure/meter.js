@@ -11,7 +11,7 @@ export class MeterStats {
 	#filled = 0;
 	#open;
 
-	/** @param {number} seconds length of the window for the variance */
+	/** @param {number} seconds length of the window for the deviation */
 	constructor(sampleRate, seconds = 2) {
 		this.#blockSize = Math.max(1, Math.round(sampleRate * BLOCK_SECONDS));
 		this.#blocks = new Array(Math.max(1, Math.round(seconds / BLOCK_SECONDS)));
@@ -57,8 +57,7 @@ export class MeterStats {
 			all.max = Math.max(all.max, b.max);
 		}
 		if (!all.count) return null;
-		const variance = all.squares / all.count;
-		return { mean: all.mean, variance, deviation: Math.sqrt(variance), min: all.min, max: all.max, seconds: n * BLOCK_SECONDS };
+		return { mean: all.mean, deviation: Math.sqrt(all.squares / all.count), min: all.min, max: all.max, seconds: n * BLOCK_SECONDS };
 	}
 }
 

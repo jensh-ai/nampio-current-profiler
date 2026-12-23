@@ -484,6 +484,55 @@ const steps = {
 		await context.close();
 	},
 
+	async 'histogram: selection, scales, pointing at a bar'() {
+		const { context, page } = await open();
+		const { Recording } = await import('../../src/core/recording.js');
+		const { exportNampio } = await import('../../src/io/nampio.js');
+		const recording = new Recording({ sampleRate: 10000, startTime: 0, voltage: 3 });
+		const n = 60000;
+		// First half: noise around 5 mA. Second half: sleep with short pulses.
+		const noise = (i) => Math.sin(i * 1.3) + Math.sin(i * 0.71) + Math.sin(i * 2.17);
+		recording.append(Float32Array.from({ length: n }, (_, i) => (i < n / 2 ? 5e-3 + 20e-6 * noise(i) : i % 5000 < 100 ? 12e-3 + 3e-4 * noise(i) : i % 5000 < 1500 ? 0 : 4e-6 + 3e-7 * noise(i))), new Uint8Array(n));
+		await page.setInputFiles('#filePicker', { name: 'h.nampio', mimeType: 'application/zip', buffer: Buffer.from(await (await exportNampio(recording)).arrayBuffer()) });
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Histogram")');
+		const box = await page.locator('#chart').boundingBox();
+		const x = (index) => box.x + 62 + (index / n) * (box.width - 72);
+		const select = async (from, to) => {
+			await page.keyboard.down('Shift');
+			await page.mouse.move(x(from), box.y + 60);
+			await page.mouse.down();
+			await page.mouse.move(x(to), box.y + 60, { steps: 5 });
+			await page.mouse.up();
+			await page.keyboard.up('Shift');
+			await page.waitForTimeout(400);
+		};
+		const button = (name) => page.locator(`.panel button:text-is("${name}")`);
+		assert.match(await text(page, '.reading'), /window/);
+		await select(2000, 28000);
+		assert.match(await text(page, '.reading'), /selection/);
+		assert.equal(await button('Log current').getAttribute('aria-pressed'), 'false');
+		assert.match(await text(page, '.panel .tile-value'), /^(4\.99|5\.00)\d mA/);
+		await page.screenshot({ path: `${OUT}histogram-noise.png` });
+		const canvas = await page.locator('.histogram').boundingBox();
+		await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + 100);
+		await page.waitForTimeout(200);
+		assert.match(await text(page, '.reading'), /^[45]\.\d+ to [45]\.\d+ mA: [\d.]+ %, /);
+		await page.screenshot({ path: `${OUT}histogram-hover.png` });
+		await select(31000, 59000);
+		assert.equal(await button('Log current').getAttribute('aria-pressed'), 'true');
+		await button('Log time').click();
+		await page.mouse.move(canvas.x + 50, canvas.y + 100);
+		await page.waitForTimeout(200);
+		assert.match(await text(page, '.reading'), /^≤ 100 nA: 2\d\.\d %/);
+		await page.selectOption('[aria-label="Number of bars"]', '50');
+		await page.waitForTimeout(200);
+		await page.screenshot({ path: `${OUT}histogram-sleep.png` });
+		await button('Log current').click();
+		assert.equal(await button('Log current').getAttribute('aria-pressed'), 'false');
+		await context.close();
+	},
+
 	async 'periodic events: drag the threshold; middle button scrolls'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

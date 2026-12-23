@@ -11,9 +11,9 @@ Nothing to install, no account, no telemetry. All data stays on your computer.
 The app works offline after the first visit and never updates itself without
 asking.
 
-> **Status:** early version. Everything is tested against a simulated PPK2;
-> tests with real hardware are the next step. Compare important results with
-> a second method.
+> **Status:** early version. Everything is tested against a simulated PPK2,
+> and first tests with a real one were successful. Compare important results
+> with a second method.
 
 ## What it does
 
@@ -24,7 +24,9 @@ asking.
 - **Periodic events:** finds recurring events and measures period, jitter,
   length and charge, even if several kinds overlap.
   The threshold is found automatically or dragged in the chart.
-- **DC meter:** the present current and its variance, also without a recording
+- **DC meter:** the present current and how much it varies, also
+  without a recording
+- **Histogram:** how long each current flows, in the selection or the window
 - **Trigger** on current or a logic channel: jump from one trigger point to the
   next and skip long sleep phases, keep the latest one in view, or stop after one
 - Live view, zoom and scroll with mouse, track pad and touch, overview of the

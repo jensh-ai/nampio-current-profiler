@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Recording } from '../src/core/recording.js';
 import { analyzeBaseLoad } from '../src/measure/baseload.js';
+import { analyzeHistogram, bars, percentile, valueAt } from '../src/measure/histogram.js';
 import { analyzePeriodic } from '../src/measure/periodic.js';
 
 function synth(seconds, rate, fn) {
@@ -101,4 +102,41 @@ test('a manual threshold is honoured', () => {
 	const a = analyzePeriodic(r, 0, r.length, { threshold: 5e-3 });
 	assert.equal(a.events.length, 4);
 	close(a.groups[0].period, 1, 0.001);
+});
+
+test('histogram: every sample is in the right bar, on both scales', () => {
+	const r = synth(30, 10000, (t) => (t % 7 < 0.001 ? NaN : 2e-6 * 10 ** (4 * wobble(t * 1.7) ** 2 + (t % 1 < 0.1 ? 1 : 0))));
+	const [from, to] = [77, r.length - 1234];
+	const valid = [...r.slice(from, to).current].filter((v) => !Number.isNaN(v));
+	for (const scale of ['linear', 'log']) {
+		const h = analyzeHistogram(r, from, to, scale);
+		assert.equal(h.total, valid.length);
+		const counts = bars(h, 50);
+		assert.equal(counts.reduce((a, b) => a + b, h.floor), valid.length);
+		for (let b = 0; b < 50; b++) {
+			// Borders are exact to 0.02 % of the value
+			const inside = (slack) => valid.filter((v) => v >= valueAt(h, b / 50) * (1 - slack) && v <= valueAt(h, (b + 1) / 50) * (1 + slack)).length;
+			assert.ok(counts[b] <= inside(2e-4) && counts[b] >= inside(-2e-4), `${scale} bar ${b}`);
+		}
+		valid.sort((a, b) => a - b);
+		for (const q of [0.05, 0.5, 0.95]) close(percentile(h, q), valid[Math.floor(q * valid.length)], 0.02);
+	}
+});
+
+test('histogram: floor, automatic scale and constant values', () => {
+	const sleepy = synth(4, 10000, (t) => (t % 1 < 0.1 ? 10e-3 : t % 1 < 0.7 ? -20e-9 : 5e-6));
+	const h = analyzeHistogram(sleepy, 0, sleepy.length);
+	assert.equal(h.scale, 'log');
+	close(h.floor / h.total, 0.6, 0.01);
+	assert.equal(percentile(h, 0.5), -Infinity);
+	close(percentile(h, 0.8), 5e-6, 0.01);
+	assert.equal(analyzeHistogram(synth(1, 1000, (t) => 5e-3 * (1 + 0.01 * wobble(t))), 0, 1000).scale, 'linear');
+	for (const value of [0, 3e-3, -1e-6, 1e-7]) {
+		for (const scale of ['auto', 'log', 'linear']) {
+			const c = analyzeHistogram(synth(1, 1000, () => value), 0, 1000, scale);
+			assert.equal(c.cells.reduce((a, b) => a + b, c.floor), 1000);
+			assert.ok(Math.abs(percentile(c, 0.5) - value) < 1e-9);
+		}
+	}
+	assert.equal(analyzeHistogram(synth(1, 1000, () => NaN), 0, 1000), null);
 });

@@ -17,9 +17,11 @@
 // host.refresh() asks for an update, e.g. after an option was changed;
 // host.setTitle(text) changes the heading of the panel.
 // ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
-import { chargeParts, durationParts, siParts } from '../core/format.js';
+import { chargeParts, duration, durationParts, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
+import { HistogramView, barRange } from '../ui/histogram-view.js';
 import { analyzeBaseLoad } from './baseload.js';
+import { BAR_COUNTS, analyzeHistogram, bars, percentile, valueAt } from './histogram.js';
 import { MeterStats } from './meter.js';
 import { analyzePeriodic } from './periodic.js';
 
@@ -154,8 +156,73 @@ function periodicPanel(host) {
 	};
 }
 
+function histogramPanel(host) {
+	let scale = 'auto';
+	let logShare = false;
+	let count = 100;
+	let key = null; // what `result` was computed for
+	let result = null;
+	let cost = 0; // milliseconds of the last count
+	let counted = 0;
+	let timer = null;
+	const toggle = (label, title, onclick) => el('button', { type: 'button', title, onclick: () => { onclick(); host.refresh(); } }, label);
+	const logCurrent = toggle('Log current', 'Logarithmic axis for the current', () => { scale = result?.scale === 'log' ? 'linear' : 'log'; });
+	const logTime = toggle('Log time', 'Logarithmic axis for the share of time, shows rare values', () => { logShare = !logShare; });
+	const select = el('select', { 'aria-label': 'Number of bars', onchange: () => { count = Number(select.value); host.refresh(); } },
+		BAR_COUNTS.map((n) => el('option', { value: String(n), selected: n === count }, `${n} bars`)));
+	const view = new HistogramView(() => host.refresh());
+	const reading = el('p', { class: 'note reading' });
+	const values = el('div', { class: 'tiles' });
+	const content = el('div', {}, view.canvas, reading, el('div', { class: 'inline keys' }, logCurrent, logTime, select), values);
+	const message = note('No valid samples in this range.');
+	return {
+		body: el('div', {}, message, content),
+		update(ctx) {
+			const from = Math.round(ctx.from);
+			const to = Math.round(ctx.to);
+			// Pointing at a bar or changing its width needs no new count
+			if (!key || key.recording !== ctx.recording || key.from !== from || key.to !== to || key.scale !== scale) {
+				// A long range takes a while; keep most of the time free for the rest
+				const wait = counted + cost * 5 - performance.now();
+				if (cost > 40 && wait > 0 && key?.recording === ctx.recording && key.scale === scale) {
+					timer ??= setTimeout(() => { timer = null; host.refresh(); }, wait);
+				} else {
+					const start = performance.now();
+					result = analyzeHistogram(ctx.recording, from, to, scale);
+					key = { recording: ctx.recording, from, to, scale };
+					counted = performance.now();
+					cost = counted - start;
+				}
+			}
+			message.hidden = !!result;
+			content.hidden = !result;
+			if (!result) return [];
+			const h = result;
+			const counts = bars(h, count);
+			const bar = view.show({ histogram: h, counts, logShare, color: ctx.source === 'selection' ? 'select' : 'trace' });
+			logCurrent.setAttribute('aria-pressed', String(h.scale === 'log'));
+			logTime.setAttribute('aria-pressed', String(logShare));
+			const seconds = (n) => duration(n / ctx.recording.sampleRate, 3);
+			if (bar === null) {
+				reading.textContent = `Of the ${ctx.source}, ${seconds(h.total)}. Point at a bar for its value.`;
+			} else {
+				const n = bar < 0 ? h.floor : counts[bar];
+				reading.textContent = `${barRange(h, bar, count)}: ${Number(((n / h.total) * 100).toPrecision(3))} %, ${seconds(n)}`;
+			}
+			const current = (v) => (v === -Infinity ? { number: '≤ 100', unit: 'nA' } : siParts(v, 'A'));
+			const highest = counts.indexOf(Math.max(...counts));
+			values.replaceChildren(
+				tile('Median', current(percentile(h, 0.5)), { title: 'Half of the time the current is lower' }),
+				tile('Most frequent', current(h.floor > counts[highest] ? -Infinity : valueAt(h, (highest + 0.5) / count)), { title: 'Centre of the highest bar; depends on the number of bars' }),
+				tile('5 % of time below', current(percentile(h, 0.05))),
+				tile('5 % of time above', current(percentile(h, 0.95))));
+			return bar === null || bar < 0 ? [] : [{ type: 'level', value: valueAt(h, (bar + 0.5) / count), label: 'histogram' }];
+		},
+	};
+}
+
 const METER_READING = 0.1; // seconds averaged for the large number
-const METER_WINDOW = 2; // seconds for variance, minimum and maximum
+const METER_WINDOW = 2; // seconds for deviation, minimum and maximum
 const METER_INTERVAL_MS = 200;
 
 function meterPanel() {
@@ -168,15 +235,10 @@ function meterPanel() {
 		const s = stats?.read(METER_WINDOW);
 		const current = (v) => siParts(v ?? NaN, 'A');
 		const deviation = current(s?.deviation);
-		// The square of the unit shown for the standard deviation, so (nA)² etc.
-		const variance = s?.variance > 0
-			? { number: String(Number((parseFloat(deviation.number) ** 2).toPrecision(4))), unit: `(${deviation.unit})²` }
-			: { number: s ? '0' : '–', unit: 'A²' };
 		const window = `Of all samples in the last ${METER_WINDOW} s`;
 		body.replaceChildren(
 			tile('DC current', current(now?.mean), { main: true, title: `Average of the last ${METER_READING * 1000} ms` }),
 			tile('Std. deviation, 2 s', deviation, { title: window }),
-			tile('Variance, 2 s', variance, { title: window }),
 			tile('Min, 2 s', current(s?.min), { title: window }),
 			tile('Max, 2 s', current(s?.max), { title: window }));
 	};
@@ -199,7 +261,8 @@ function meterPanel() {
 }
 
 export const MEASUREMENTS = [
-	{ id: 'meter', title: 'DC meter', hint: 'Present current and its variance, also without a recording', live: true, create: meterPanel },
+	{ id: 'meter', title: 'DC meter', hint: 'Present current and how much it varies, also without a recording', live: true, create: meterPanel },
 	{ id: 'baseload', title: 'Above or below base load', hint: 'Charge of a peak or a dip, height of a step', create: baseLoadPanel },
 	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
+	{ id: 'histogram', title: 'Histogram', hint: 'How long each current flows', create: histogramPanel },
 ];
