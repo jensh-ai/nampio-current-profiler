@@ -484,6 +484,65 @@ const steps = {
 		await context.close();
 	},
 
+	async 'periodic events: drag the threshold; middle button scrolls'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Periodic events")');
+		await page.waitForFunction(() => /^[5-9]\.\d+ s/.test(document.querySelector('#statusRight').textContent));
+		const box = await page.locator('#chart').boundingBox();
+		// Find the pink handle at the right edge of the plot
+		const handleY = () => page.evaluate(() => {
+			const canvas = document.querySelector('#chart');
+			const k = devicePixelRatio;
+			const column = canvas.getContext('2d').getImageData(Math.round((canvas.clientWidth - 13) * k), 0, 1, canvas.height).data;
+			for (let i = 0; i < canvas.height; i++) if (column[i * 4] === 255 && column[i * 4 + 1] === 143 && column[i * 4 + 2] === 163) return i / k + 6;
+			return null;
+		});
+		const threshold = () => page.inputValue('[aria-label="Threshold in milliampere"]');
+		assert.equal(await threshold(), '');
+		// While data is coming in: the panel replaces its overlay during the drag
+		let y = await handleY();
+		assert.ok(y, 'no handle');
+		await page.mouse.move(box.x + box.width - 16, box.y + y);
+		await page.mouse.down();
+		for (let i = 1; i <= 10; i++) {
+			await page.mouse.move(box.x + box.width - 16, box.y + y - i * 12);
+			await page.waitForTimeout(80);
+		}
+		await page.mouse.up();
+		assert.ok(Number(await threshold()) > 10, await threshold());
+		assert.ok(Math.abs((await handleY()) - (y - 120)) < 4, 'the handle did not follow the pointer');
+		assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true');
+		await page.click('#run');
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: `${OUT}threshold.png` });
+		await page.click('.panel button:text-is("Auto")');
+		assert.equal(await threshold(), '');
+
+		// Select mode: the left button selects, the middle button scrolls
+		await page.click('.spans button:text-is("1 s")');
+		await page.click('#tool');
+		const drag = async (button, dx) => {
+			await page.mouse.move(box.x + 500, box.y + 200);
+			await page.mouse.down({ button });
+			await page.mouse.move(box.x + 500 + dx, box.y + 200, { steps: 5 });
+			await page.mouse.up({ button });
+			await page.waitForTimeout(300);
+		};
+		await drag('left', 150);
+		const selected = await text(page, '#readSelection .tiles');
+		assert.match(selected, /\d/);
+		const windowBefore = await text(page, '#readWindow .tiles');
+		await drag('middle', 250);
+		assert.notEqual(await text(page, '#readWindow .tiles'), windowBefore);
+		assert.equal(await text(page, '#readSelection .tiles'), selected);
+		// A mere click with the middle button keeps the selection
+		await page.mouse.click(box.x + 900, box.y + 200, { button: 'middle' });
+		assert.equal(await page.locator('#readSelection.active').count(), 1);
+		await context.close();
+	},
+
 	async 'logarithmic axis: zero gets its own strip'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

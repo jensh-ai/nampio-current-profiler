@@ -387,7 +387,7 @@ export class Chart extends Emitter {
 	/**
 	 * Overlays of the measurement panels:
 	 *   { type: 'line', points: [{ index, value }] }
-	 *   { type: 'level', value, label }
+	 *   { type: 'level', value, label, letter, onDrag(value) }  the last two are optional
 	 *   { type: 'areas', areas: [{ from, to, baseFrom, baseTo, levelFrom, levelTo }] }
 	 *   { type: 'spans', spans: [{ from, to, group }] }
 	 */
@@ -402,14 +402,7 @@ export class Chart extends Emitter {
 		} else if (overlay.type === 'areas') {
 			this.#drawAreas(ctx, plot, overlay.areas);
 		} else if (overlay.type === 'level') {
-			const y = this.#toY(overlay.value);
-			if (y > plot.top && y < plot.top + plot.height) {
-				ctx.setLineDash([2, 4]);
-				line(ctx, plot.left, y, plot.left + plot.width, y);
-				ctx.textAlign = 'right';
-				ctx.textBaseline = 'bottom';
-				ctx.fillText(overlay.label, plot.left + plot.width - 4, y - 2);
-			}
+			this.#drawLevel(ctx, plot, overlay);
 		} else if (overlay.type === 'spans') {
 			for (const s of overlay.spans) {
 				if (s.to < this.view.from || s.from > this.view.to) continue;
@@ -446,36 +439,82 @@ export class Chart extends Emitter {
 		}
 	}
 
-	#levelY(plot) {
-		if (!this.trigger || this.trigger.level === null) return null;
-		// Outside of the axis the handle stays reachable at the border.
-		return Math.min(plot.top + plot.height, Math.max(plot.top, this.#toY(this.trigger.level)));
+	// ---- levels that can be dragged: the trigger has its handle on the left
+	// axis, levels of the measurement panels have theirs at the right edge.
+
+	#handles(plot) {
+		const list = [];
+		if (this.trigger && this.trigger.level !== null) {
+			list.push({ side: 'left', letter: 'T', color: this.#colors.trigger, value: this.trigger.level, drag: (value) => this.emit('triggerlevel', value) });
+		}
+		for (const overlay of this.overlays) {
+			if (overlay.type !== 'level' || !overlay.onDrag) continue;
+			list.push({ side: 'right', letter: overlay.letter, color: this.#colors.overlay, value: overlay.value, drag: (value) => {
+				// Follow the pointer at once; the panel needs longer to analyse. It may
+				// have replaced the overlay since the drag began, so look it up again.
+				const current = this.overlays.find((o) => o.type === 'level' && o.letter === overlay.letter);
+				if (current) current.value = value;
+				overlay.onDrag(value);
+				this.redraw();
+			} });
+		}
+		// Outside of the axis a handle stays reachable at the border.
+		for (const h of list) h.y = Math.min(plot.top + plot.height, Math.max(plot.top, this.#toY(h.value)));
+		return list;
 	}
 
-	#drawTriggerLevel(ctx, plot) {
-		const y = this.#levelY(plot);
-		if (y === null) return;
-		ctx.fillStyle = ctx.strokeStyle = this.#colors.trigger;
-		ctx.lineWidth = 1;
-		ctx.setLineDash([1, 4]);
-		line(ctx, plot.left, y, plot.left + plot.width, y);
-		ctx.setLineDash([]);
+	#drawHandle(ctx, plot, handle) {
+		const left = handle.side === 'left';
+		const tip = left ? plot.left + 1 : plot.left + plot.width - 1;
+		const back = left ? -1 : 1;
+		// The left one points from the axis into the plot, the right one lies inside.
+		const at = (d) => (left ? tip + back * d : tip - 21 + d);
+		ctx.fillStyle = handle.color;
 		ctx.beginPath();
-		ctx.moveTo(plot.left + 1, y);
-		ctx.lineTo(plot.left - 9, y - 6);
-		ctx.lineTo(plot.left - 20, y - 6);
-		ctx.lineTo(plot.left - 20, y + 6);
-		ctx.lineTo(plot.left - 9, y + 6);
+		ctx.moveTo(at(0), handle.y);
+		ctx.lineTo(at(10), handle.y - 6);
+		ctx.lineTo(at(21), handle.y - 6);
+		ctx.lineTo(at(21), handle.y + 6);
+		ctx.lineTo(at(10), handle.y + 6);
 		ctx.fill();
 		ctx.fillStyle = this.#colors.screen;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
-		ctx.fillText('T', plot.left - 14, y + 0.5);
+		ctx.fillText(handle.letter, at(15), handle.y + 0.5);
 	}
 
-	#onLevelHandle(p, pointerType) {
-		const y = this.#levelY(this.#plot);
-		return y !== null && p.x < LEFT + 4 && Math.abs(p.y - y) < (pointerType === 'mouse' ? 9 : 22);
+	#drawTriggerLevel(ctx, plot) {
+		const handle = this.#handles(plot).find((h) => h.side === 'left');
+		if (!handle) return;
+		ctx.strokeStyle = handle.color;
+		ctx.lineWidth = 1;
+		ctx.setLineDash([1, 4]);
+		line(ctx, plot.left, handle.y, plot.left + plot.width, handle.y);
+		ctx.setLineDash([]);
+		this.#drawHandle(ctx, plot, handle);
+	}
+
+	#drawLevel(ctx, plot, overlay) {
+		const y = this.#toY(overlay.value);
+		const inside = y > plot.top && y < plot.top + plot.height;
+		if (inside) {
+			ctx.setLineDash([2, 4]);
+			line(ctx, plot.left, y, plot.left + plot.width, y);
+			ctx.setLineDash([]);
+			ctx.textAlign = 'right';
+			ctx.textBaseline = 'bottom';
+			ctx.fillText(overlay.label, plot.left + plot.width - (overlay.onDrag ? 28 : 4), y - 2);
+		}
+		const handle = this.#handles(plot).find((h) => h.side === 'right' && h.letter === overlay.letter);
+		if (handle) this.#drawHandle(ctx, plot, handle);
+	}
+
+	#handleAt(p, pointerType) {
+		const plot = this.#plot;
+		const reach = pointerType === 'mouse' ? 9 : 22;
+		const width = pointerType === 'mouse' ? 24 : 36;
+		return this.#handles(plot).find((h) =>
+			Math.abs(p.y - h.y) < reach && (h.side === 'left' ? p.x < LEFT + 4 : p.x > plot.left + plot.width - width)) ?? null;
 	}
 
 	// Hatched areas between a base line and a level, with a solid line at the level.
@@ -695,6 +734,8 @@ export class Chart extends Emitter {
 		canvas.addEventListener('pointerup', (e) => this.#up(e));
 		canvas.addEventListener('pointercancel', (e) => this.#up(e, true));
 		canvas.addEventListener('pointerleave', () => { this.#cursor = null; this.redraw(); });
+		// Keep the browser from scrolling the page or pasting with the middle button.
+		for (const type of ['mousedown', 'auxclick']) canvas.addEventListener(type, (e) => { if (e.button === 1) e.preventDefault(); });
 		canvas.addEventListener('contextmenu', (e) => { if (this.#gesture) e.preventDefault(); });
 		canvas.addEventListener('dblclick', () => (this.selection ? this.zoomToSelection() : this.fit()));
 		canvas.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });
@@ -723,7 +764,7 @@ export class Chart extends Emitter {
 	}
 
 	#down(e) {
-		if (!this.recording?.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+		if (!this.recording?.length || (e.pointerType === 'mouse' && e.button > 1)) return;
 		const p = this.#position(e);
 		try { this.#canvas.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
 		this.#pointers.set(e.pointerId, p);
@@ -736,10 +777,14 @@ export class Chart extends Emitter {
 		if (this.#pointers.size > 2) return;
 		const edge = this.#edgeAt(p.x, e.pointerType === 'mouse' ? 6 : 16);
 		const flag = this.#flagAt(p, e.pointerType);
-		if (flag) {
+		const handle = this.#handleAt(p, e.pointerType);
+		if (e.pointerType === 'mouse' && e.button === 1) {
+			// The middle button always scrolls, whatever is below and in every mode.
+			this.#gesture = { type: 'pan', middle: true, start: p, view: { ...this.view }, moved: false };
+		} else if (flag) {
 			this.#gesture = { type: 'marker', event: flag, index: flag.index, start: p, moved: false };
-		} else if (this.#onLevelHandle(p, e.pointerType)) {
-			this.#gesture = { type: 'level', start: p, moved: false };
+		} else if (handle) {
+			this.#gesture = { type: 'level', drag: handle.drag, start: p, moved: false };
 		} else if (edge) {
 			this.#gesture = { type: 'select', anchor: edge === 'from' ? this.selection.to : this.selection.from, moved: true };
 		} else if (e.shiftKey || this.tool === 'select') {
@@ -762,7 +807,7 @@ export class Chart extends Emitter {
 		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
 		const g = this.#gesture;
 		if (!g) {
-			this.#canvas.style.cursor = this.#onLevelHandle(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.#canvas.style.cursor = this.#handleAt(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
 			this.redraw();
 			return;
 		}
@@ -784,7 +829,7 @@ export class Chart extends Emitter {
 			g.event.index = Math.min(this.recording.length, Math.max(0, index));
 			this.redraw();
 		} else if (g.type === 'level') {
-			this.emit('triggerlevel', this.#toValue(p.y));
+			g.drag(this.#toValue(p.y));
 		} else if (g.type === 'pan') {
 			this.#canvas.style.cursor = 'grabbing';
 			const d = ((g.start.x - p.x) / this.#plot.width) * (g.view.to - g.view.from);
@@ -811,7 +856,7 @@ export class Chart extends Emitter {
 			this.redraw();
 			return;
 		}
-		if (!g.moved && !cancelled && this.selection && g.type !== 'level') {
+		if (!g.moved && !cancelled && this.selection && g.type !== 'level' && !g.middle) {
 			const index = this.#toIndex(this.#position(e).x);
 			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);
 		}

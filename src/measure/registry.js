@@ -95,6 +95,8 @@ function baseLoadPanel(host) {
 	};
 }
 
+const THRESHOLD_MIN = 1e-7; // ampere
+
 function periodicPanel(host) {
 	let threshold; // undefined: automatic
 	const input = el('input', { type: 'number', min: '0', step: 'any', placeholder: 'auto', 'aria-label': 'Threshold in milliampere', onchange: () => {
@@ -103,8 +105,16 @@ function periodicPanel(host) {
 		if (threshold === undefined) input.value = '';
 		host.refresh();
 	} });
+	const automatic = el('button', { type: 'button', onclick: () => { threshold = undefined; input.value = ''; host.refresh(); } }, 'Auto');
 	const output = el('div');
-	const body = el('div', {}, output, el('label', { class: 'inline' }, 'Threshold ', input, ' mA'));
+	const body = el('div', {}, output,
+		el('div', { class: 'inline' }, el('label', { title: 'Can also be dragged at the right edge of the chart' }, 'Threshold ', input, ' mA '), automatic));
+	let timer = null;
+	const drag = (value) => {
+		threshold = Number(Math.max(THRESHOLD_MIN, value).toPrecision(3));
+		input.value = String(Number((threshold * 1000).toPrecision(3)));
+		timer ??= setTimeout(() => { timer = null; host.refresh(); }, 80);
+	};
 	return {
 		body,
 		update(ctx) {
@@ -113,7 +123,8 @@ function periodicPanel(host) {
 				output.replaceChildren(note('The range is too short.'));
 				return [];
 			}
-			const level = { type: 'level', value: r.threshold, label: 'threshold' };
+			const level = { type: 'level', value: r.threshold, label: threshold === undefined ? 'threshold (auto)' : 'threshold', letter: 'P', onDrag: drag };
+			automatic.disabled = threshold === undefined;
 			if (r.tooMany) {
 				output.replaceChildren(note('Too many events. Choose a shorter range or a higher threshold.'));
 				return [level];

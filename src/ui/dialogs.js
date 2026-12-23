@@ -45,7 +45,7 @@ export async function firmwareDialog(device) {
 
 export function aboutDialog() {
 	const keys = [
-		['Space', 'Start or stop'], ['O', 'Output on or off'], ['Drag', 'Scroll'], ['Shift + drag', 'Select a range'],
+		['Space', 'Start or stop'], ['O', 'Output on or off'], ['Drag', 'Scroll'], ['Middle button', 'Scroll, also while "Select" is on'], ['Shift + drag', 'Select a range'],
 		['Wheel, + −', 'Zoom time'], ['Alt + wheel', 'Zoom current'], ['← →', 'Scroll'], ['0', 'Show everything'],
 		['L', 'Follow live data'], ['M', 'Set a marker; drag its flag to move it, click to rename or delete'], ['T', 'Trigger on or off'], ['P, N', 'Previous or next trigger point'], ['F', 'Full screen'], ['Double-click', 'Zoom to the selection, or show everything'],
 	];

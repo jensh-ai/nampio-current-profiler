@@ -169,6 +169,7 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .group-mark { width: 14px; height: 15px; background: linear-gradient(var(--overlay), var(--overlay)) 0 calc(var(--level) * 5px) / 100% 3px no-repeat; }
 .aside { font-weight: 400; color: var(--ink-soft); }
 .inline { display: block; margin-top: 10px; font-size: 13px; }
+.inline button { min-height: 28px; padding: 2px 9px; }
 .inline input, .menu input[type="number"], .menu select {
 	width: 6em; min-height: 28px; padding: 2px 6px; border: 1px solid var(--edge); border-radius: 4px; background: var(--key);
 }
