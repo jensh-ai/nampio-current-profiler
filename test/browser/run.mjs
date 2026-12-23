@@ -362,6 +362,56 @@ const steps = {
 		await context.close();
 	},
 
+	async 'markers: move, rename, delete'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(1500);
+		await page.keyboard.press('m');
+		await page.waitForTimeout(700);
+		await page.keyboard.press('m');
+		await page.waitForTimeout(500);
+		await page.click('#run');
+		await page.click('#fit');
+		await page.waitForTimeout(300);
+		const markers = async () => {
+			await page.click('#fileMenu');
+			const [file] = await Promise.all([page.waitForEvent('download'), page.click('.menu-item:has-text("Recording")')]);
+			await file.saveAs(`${OUT}markers.nampio`);
+			const { readZip } = await import('../../src/io/zip.js');
+			const entries = await readZip(new Blob([readFileSync(`${OUT}markers.nampio`)]));
+			const header = JSON.parse(new TextDecoder().decode(await entries.get('recording.json').bytes()));
+			return { list: header.events.filter((e) => e.type === 'marker'), samples: header.samples };
+		};
+		const before = await markers();
+		assert.deepEqual(before.list.map((e) => e.label), ['M1', 'M2']);
+		const box = await page.locator('#chart').boundingBox();
+		const plot = box.width - 72;
+		const x = (index) => box.x + 62 + (index / before.samples) * plot;
+		const y = box.y + 8;
+		await page.mouse.move(x(before.list[0].index) + 8, y);
+		await page.mouse.down();
+		await page.mouse.move(x(before.list[0].index) - 192, y, { steps: 6 });
+		await page.mouse.up();
+		await page.waitForTimeout(200);
+		const moved = await markers();
+		assert.ok(Math.abs(before.list[0].index - moved.list[0].index - (200 / plot) * before.samples) < before.samples / 200);
+		assert.equal(moved.list[1].index, before.list[1].index);
+
+		await page.mouse.click(x(moved.list[0].index) + 8, y);
+		await page.fill('.dialog input', 'Radio on');
+		await page.keyboard.press('Enter');
+		await page.mouse.click(x(moved.list[1].index) + 8, y);
+		await page.click('.dialog button:text-is("Delete")');
+		await page.waitForTimeout(200);
+		assert.deepEqual((await markers()).list.map((e) => e.label), ['Radio on']);
+		await page.screenshot({ path: `${OUT}markers.png` });
+		// The change is in the browser's copy, too
+		await page.reload();
+		await page.waitForFunction(() => document.querySelector('#statusRight').textContent !== '');
+		assert.deepEqual((await markers()).list.map((e) => e.label), ['Radio on']);
+		await context.close();
+	},
+
 	async 'logarithmic axis: zero gets its own strip'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

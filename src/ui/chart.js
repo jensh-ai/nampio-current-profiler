@@ -42,6 +42,7 @@ export class Chart extends Emitter {
 	#size = { width: 0, height: 0 };
 	#y = { min: 0, max: 1e-3 };
 	#colors = {};
+	#flags = []; // where the markers were drawn
 
 	constructor(canvas, minimap) {
 		super();
@@ -473,23 +474,41 @@ export class Chart extends Emitter {
 		return y !== null && p.x < LEFT + 4 && Math.abs(p.y - y) < (pointerType === 'mouse' ? 9 : 22);
 	}
 
+	// Markers have a filled flag, which can be dragged and clicked. Changes of
+	// voltage and output are facts and only have a label.
 	#drawEvents(ctx, plot) {
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'top';
-		ctx.fillStyle = ctx.strokeStyle = this.#colors.event;
 		ctx.lineWidth = 1;
+		this.#flags = [];
 		let free = -Infinity;
-		for (const event of this.recording.events) {
+		for (const event of [...this.recording.events].sort((a, b) => a.index - b.index)) {
 			const x = Math.round(this.#toX(event.index)) + 0.5;
 			if (x < plot.left - 200 || x > plot.left + plot.width) continue;
+			ctx.fillStyle = ctx.strokeStyle = this.#colors.event;
 			ctx.setLineDash([3, 3]);
 			line(ctx, x, 2, x, plot.top + plot.height);
 			ctx.setLineDash([]);
+			const movable = event.type === 'marker';
+			let right = x + 6;
 			if (x > free) {
+				const width = ctx.measureText(event.label).width;
+				right = x + width + 8;
+				free = right + 2;
+				if (movable) {
+					ctx.fillRect(x, 0, width + 8, TOP - 1);
+					ctx.fillStyle = this.#colors.screen;
+				}
 				ctx.fillText(event.label, x + 4, 2);
-				free = x + ctx.measureText(event.label).width + 10;
 			}
+			if (movable) this.#flags.push({ event, left: x - 3, right });
 		}
+	}
+
+	#flagAt(p, pointerType) {
+		const extra = pointerType === 'mouse' ? 0 : 10;
+		if (p.y > TOP + extra) return null;
+		return this.#flags.findLast((f) => p.x >= f.left - extra && p.x <= f.right + extra)?.event ?? null;
 	}
 
 	#drawSelection(ctx, plot) {
@@ -681,7 +700,10 @@ export class Chart extends Emitter {
 		}
 		if (this.#pointers.size > 2) return;
 		const edge = this.#edgeAt(p.x, e.pointerType === 'mouse' ? 6 : 16);
-		if (this.#onLevelHandle(p, e.pointerType)) {
+		const flag = this.#flagAt(p, e.pointerType);
+		if (flag) {
+			this.#gesture = { type: 'marker', event: flag, index: flag.index, start: p, moved: false };
+		} else if (this.#onLevelHandle(p, e.pointerType)) {
 			this.#gesture = { type: 'level', start: p, moved: false };
 		} else if (edge) {
 			this.#gesture = { type: 'select', anchor: edge === 'from' ? this.selection.to : this.selection.from, moved: true };
@@ -705,7 +727,7 @@ export class Chart extends Emitter {
 		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
 		const g = this.#gesture;
 		if (!g) {
-			this.#canvas.style.cursor = this.#onLevelHandle(p, 'mouse') ? 'ns-resize' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.#canvas.style.cursor = this.#onLevelHandle(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
 			this.redraw();
 			return;
 		}
@@ -722,7 +744,11 @@ export class Chart extends Emitter {
 		if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < 4) return;
 		g.moved = true;
 		clearTimeout(g.timer);
-		if (g.type === 'level') {
+		if (g.type === 'marker') {
+			const index = Math.round(g.index + ((p.x - g.start.x) / this.#plot.width) * this.span);
+			g.event.index = Math.min(this.recording.length, Math.max(0, index));
+			this.redraw();
+		} else if (g.type === 'level') {
 			this.emit('triggerlevel', this.#toValue(p.y));
 		} else if (g.type === 'pan') {
 			this.#canvas.style.cursor = 'grabbing';
@@ -744,6 +770,12 @@ export class Chart extends Emitter {
 			return;
 		}
 		this.#gesture = null;
+		if (g.type === 'marker') {
+			if (g.moved) this.emit('markermoved', g.event);
+			else if (!cancelled) this.emit('marker', g.event);
+			this.redraw();
+			return;
+		}
 		if (!g.moved && !cancelled && this.selection && g.type !== 'level') {
 			const index = this.#toIndex(this.#position(e).x);
 			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);

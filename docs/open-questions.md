@@ -42,7 +42,6 @@ each can be changed.
 ## Not included yet
 
 - Recording only around trigger points, to measure for days at full rate
-- Editing and deleting markers
 - Several base levels for *Above base load*
 - Ideas for measurements: battery life, histogram of the current, comparison
   of two selections, charge per logic channel

@@ -564,10 +564,34 @@ function applyTheme() {
 
 function addMarker() {
 	if (!recording) return;
-	const count = recording.events.filter((e) => e.type === 'marker').length;
-	recording.addEvent('marker', `M${count + 1}`, chart.selection && !device?.state.sampling ? chart.selection.from : recording.length);
+	// Continue after the highest number, so that deleting never causes duplicates.
+	const highest = Math.max(0, ...recording.events.map((e) => Number(/^M(\d+)$/.exec(e.label)?.[1] ?? 0)));
+	recording.addEvent('marker', `M${highest + 1}`, chart.selection && !device?.state.sampling ? chart.selection.from : recording.length);
+	markersChanged();
+}
+
+function markersChanged() {
+	saved = false;
 	store.flush();
 	chart.redraw();
+}
+
+async function editMarker(marker) {
+	const owner = recording;
+	const input = el('input', { type: 'text', maxlength: '40', value: marker.label, 'aria-label': 'Name', onkeydown: (e) => {
+		if (e.key !== 'Enter') return;
+		e.preventDefault();
+		$('.dialog .primary').click();
+	} });
+	const answer = await dialog(
+		'Marker',
+		[el('label', { class: 'field' }, 'Name', input), el('p', { class: 'note' }, `At ${duration(marker.index / owner.sampleRate, 6)}. Drag its flag to move it.`)],
+		[{ label: 'Delete', value: 'delete' }, { label: 'Cancel', value: null }, { label: 'Save', value: 'save', primary: true }],
+	);
+	if (answer === 'delete') owner.events.splice(owner.events.indexOf(marker), 1);
+	else if (answer === 'save' && input.value.trim()) marker.label = input.value.trim();
+	else return;
+	if (owner === recording) markersChanged();
 }
 
 function wire() {
@@ -621,6 +645,8 @@ function wire() {
 	chart.on('view', () => { renderSpans(); scheduleReadouts(); });
 	chart.on('selection', scheduleReadouts);
 	chart.on('follow', (on) => pressed($('#live'), on));
+	chart.on('marker', editMarker);
+	chart.on('markermoved', markersChanged);
 	chart.on('ylock', (on) => pressed($('#ylock'), on));
 
 	settings.on('yScale', (scale) => { chart.setYScale(scale); pressed($('#ylog'), scale === 'log'); });

@@ -190,6 +190,8 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 18px 20px; border: 1px solid var(--edge); border-radius: 8px; background: var(--case-high); color: var(--ink); }
 .dialog::backdrop { background: rgb(10 14 16 / .55); }
 .dialog h2 { margin: 0 0 10px; font-size: 18px; }
+.field { display: flex; align-items: center; gap: 10px; }
+.field input { flex: 1; min-height: 34px; padding: 4px 8px; border: 1px solid var(--edge); border-radius: 4px; background: var(--key); }
 .dialog p { margin: 0 0 10px; }
 .dialog-body { overflow-x: auto; }
 .dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
