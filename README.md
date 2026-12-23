@@ -30,8 +30,8 @@ asking.
 - **Trigger** on rising, falling or both edges of the current or a logic
   channel: jump from one trigger point to the next and skip long sleep phases,
   keep the latest one in view, or stop after one
-- Live view, zoom and scroll with mouse, track pad and touch, overview of the
-  whole recording, logarithmic axis, markers, full screen
+- Live view, zoom and scroll both axes with mouse, track pad and touch, overview
+  of the whole recording, logarithmic axis, markers, full screen
 - The current recording is kept in the browser and survives a reload
 - Opens and saves its own files and the `.ppk2` files of Nordic's app; CSV and
   PNG export

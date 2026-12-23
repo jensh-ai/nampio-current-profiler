@@ -603,6 +603,69 @@ const steps = {
 		await context.close();
 	},
 
+	async 'current axis: wheel, drag, two fingers, back to automatic'() {
+		for (const log of [false, true]) {
+			const { context, page } = await open({ hasTouch: true });
+			await page.click('#emptyDemo');
+			await page.waitForFunction(() => /^[5-9]\.\d+ s/.test(document.querySelector('#statusRight').textContent));
+			await page.click('#run');
+			await page.click('#fit');
+			if (log) await page.click('#ylog');
+			await page.waitForTimeout(300);
+			const box = await page.locator('#chart').boundingBox();
+			const locked = async () => { await page.waitForTimeout(150); return (await page.getAttribute('#ylock', 'aria-pressed')) === 'true'; };
+			const image = () => page.evaluate(() => document.querySelector('#chart').toDataURL());
+			const windowText = () => text(page, '#readWindow .tiles');
+			const time = await windowText();
+			const middle = box.y + box.height / 2;
+			await page.mouse.move(5, 5);
+			await page.waitForTimeout(150);
+			const automatic = await image();
+
+			await page.mouse.move(box.x + 30, middle);
+			await page.mouse.wheel(0, 120); // out of the automatic range: nothing happens
+			assert.equal(await locked(), false);
+			for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -120);
+			assert.equal(await locked(), true);
+			await page.screenshot({ path: `${OUT}axis-zoomed${log ? '-log' : ''}.png` });
+			const drag = async (dy) => {
+				await page.mouse.move(box.x + 30, middle);
+				await page.mouse.down();
+				await page.mouse.move(box.x + 30, middle + dy, { steps: 5 });
+				await page.mouse.up();
+			};
+			const before = await image();
+			await drag(-60);
+			assert.equal(await locked(), true);
+			assert.notEqual(await image(), before);
+			for (let i = 0; i < 9; i++) await page.mouse.wheel(0, 120);
+			assert.equal(await locked(), false);
+			await drag(80); // the automatic range has no room to move
+			assert.equal(await locked(), false);
+			await page.mouse.move(5, 5);
+			await page.waitForTimeout(200);
+			assert.equal(await image(), automatic);
+
+			// Two fingers on the axis
+			const cdp = await context.newCDPSession(page);
+			const fingers = async (a, b) => {
+				const at = (d) => [{ x: box.x + 25, y: middle - d, id: 0 }, { x: box.x + 45, y: middle + d, id: 1 }];
+				await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(a) });
+				for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(a + ((b - a) * i) / 6) });
+				await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+			};
+			await fingers(40, 160);
+			assert.equal(await locked(), true);
+			await fingers(160, 20);
+			assert.equal(await locked(), false);
+			await fingers(40, 160);
+			await page.mouse.dblclick(box.x + 30, middle);
+			assert.equal(await locked(), false);
+			assert.equal(await windowText(), time); // the time axis has not moved
+			await context.close();
+		}
+	},
+
 	async 'logarithmic axis: zero gets its own strip'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

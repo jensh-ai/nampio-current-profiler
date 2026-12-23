@@ -42,6 +42,7 @@ export class Chart extends Emitter {
 	#scheduled = false;
 	#size = { width: 0, height: 0 };
 	#y = { min: 0, max: 1e-3 };
+	#autoY = { min: 0, max: 1e-3 }; // range that shows everything in the window
 	#colors = {};
 	#flags = []; // where the markers were drawn
 
@@ -243,7 +244,12 @@ export class Chart extends Emitter {
 		ctx.clip();
 		this.#drawLost(ctx, plot, bins);
 		this.#drawTrace(ctx, bins);
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(plot.left, plot.top, plot.width, plot.height); // a zoomed axis cuts them off
+		ctx.clip();
 		for (const overlay of this.overlays) this.#drawOverlay(ctx, plot, overlay);
+		ctx.restore();
 		this.#drawTriggers(ctx, plot);
 		this.#drawEvents(ctx, plot);
 		this.#drawSelection(ctx, plot);
@@ -255,7 +261,11 @@ export class Chart extends Emitter {
 	}
 
 	#updateYRange(bins) {
-		if (this.yLock) { this.#y = this.yLock; return; }
+		this.#autoY = this.#automaticY(bins);
+		this.#y = this.yLock ?? this.#autoY;
+	}
+
+	#automaticY(bins) {
 		let min = Infinity;
 		let max = -Infinity;
 		for (let b = 0; b < (bins?.length ?? 0); b++) {
@@ -265,13 +275,12 @@ export class Chart extends Emitter {
 		if (this.yScale === 'log') {
 			const top = 10 ** Math.ceil(Math.log10(Math.max(max, LOG_FLOOR * 10) * 1.1));
 			const bottom = 10 ** Math.floor(Math.log10(Math.max(min, LOG_FLOOR) * 1.0001));
-			this.#y = { min: Math.min(bottom, top / 100), max: top };
-			return;
+			return { min: Math.min(bottom, top / 100), max: top };
 		}
 		if (!(max > 0)) max = 1e-6;
 		// Whole grid steps keep the axis calm while the data changes.
 		const step = niceStep(max * 1.06, 5);
-		this.#y = { min: min < -0.05 * max ? Math.floor(min / step) * step : 0, max: Math.ceil((max * 1.06) / step) * step };
+		return { min: min < -0.05 * max ? Math.floor(min / step) * step : 0, max: Math.ceil((max * 1.06) / step) * step };
 	}
 
 	#drawGrid(ctx, plot) {
@@ -287,7 +296,7 @@ export class Chart extends Emitter {
 			ctx.fillStyle = c.text;
 			ctx.fillText('≤100 nA', plot.left - 6, y);
 		}
-		for (const value of this.#yTicks()) {
+		for (const { value, label } of this.#yTicks()) {
 			if (floor && value < LOG_FLOOR * 1.001) {
 				// The strip has its own label; only draw its upper border.
 				ctx.strokeStyle = c.axis;
@@ -299,7 +308,7 @@ export class Chart extends Emitter {
 			ctx.strokeStyle = c.grid;
 			line(ctx, plot.left, y, plot.left + plot.width, y);
 			ctx.fillStyle = c.text;
-			ctx.fillText(tickLabel(value, this.#y.max, this.yScale), plot.left - 6, y);
+			ctx.fillText(label, plot.left - 6, y);
 		}
 		const rate = this.recording?.sampleRate ?? 1e5;
 		const step = timeStep(this.span / rate, plot.width / 100);
@@ -320,14 +329,20 @@ export class Chart extends Emitter {
 
 	#yTicks() {
 		const { min, max } = this.#y;
-		if (this.yScale === 'log') {
-			const ticks = [];
-			for (let e = Math.ceil(Math.log10(min) - 1e-9); e <= Math.log10(max) + 1e-9; e++) ticks.push(10 ** e);
+		const ticks = [];
+		const decades = Math.log10(max / min);
+		if (this.yScale === 'log' && decades >= 1) {
+			const digits = decades < 2 ? [1, 2, 5] : [1];
+			for (let e = Math.floor(Math.log10(min)); e <= Math.log10(max) + 1e-9; e++) {
+				for (const digit of digits) {
+					const value = digit * 10 ** e;
+					if (value >= min * (1 - 1e-9) && value <= max * (1 + 1e-9)) ticks.push({ value, label: tickLabel(value) });
+				}
+			}
 			return ticks;
 		}
 		const step = niceStep(max - min, Math.max(2, Math.floor(this.#plot.height / 55)));
-		const ticks = [];
-		for (let k = Math.ceil(min / step - 1e-9); k * step <= max * (1 + 1e-9); k++) ticks.push(k * step);
+		for (let k = Math.ceil(min / step - 1e-9); k * step <= max + step * 1e-9; k++) ticks.push({ value: k * step, label: tickLabel(k * step, step, max) });
 		return ticks;
 	}
 
@@ -739,7 +754,16 @@ export class Chart extends Emitter {
 		// Keep the browser from scrolling the page or pasting with the middle button.
 		for (const type of ['mousedown', 'auxclick']) canvas.addEventListener(type, (e) => { if (e.button === 1) e.preventDefault(); });
 		canvas.addEventListener('contextmenu', (e) => { if (this.#gesture) e.preventDefault(); });
-		canvas.addEventListener('dblclick', () => (this.selection ? this.zoomToSelection() : this.fit()));
+		canvas.addEventListener('dblclick', (e) => {
+			if (this.#onAxis(this.#position(e))) this.setYLock(false);
+			else if (this.selection) this.zoomToSelection();
+			else this.fit();
+		});
+		// The page scrolls when a finger moves up or down, except on the axis.
+		canvas.addEventListener('touchstart', (e) => {
+			const { left } = canvas.getBoundingClientRect();
+			if ([...e.touches].every((t) => t.clientX - left < LEFT)) e.preventDefault();
+		}, { passive: false });
 		canvas.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });
 
 		let dragging = null;
@@ -765,6 +789,8 @@ export class Chart extends Emitter {
 		return { x: e.clientX - box.left, y: e.clientY - box.top };
 	}
 
+	#onAxis(p) { return p.x < LEFT; }
+
 	#down(e) {
 		if (!this.recording?.length || (e.pointerType === 'mouse' && e.button > 1)) return;
 		const p = this.#position(e);
@@ -773,6 +799,10 @@ export class Chart extends Emitter {
 		if (this.#pointers.size === 2) {
 			clearTimeout(this.#gesture?.timer);
 			const [a, b] = [...this.#pointers.values()];
+			if (this.#onAxis(a) && this.#onAxis(b)) {
+				this.#gesture = { type: 'pinchY', upper: this.#scaledAt(Math.min(a.y, b.y)), lower: this.#scaledAt(Math.max(a.y, b.y)) };
+				return;
+			}
 			this.#gesture = { type: 'pinch', left: this.#toIndex(Math.min(a.x, b.x)), right: this.#toIndex(Math.max(a.x, b.x)) };
 			return;
 		}
@@ -780,7 +810,9 @@ export class Chart extends Emitter {
 		const edge = this.#edgeAt(p.x, e.pointerType === 'mouse' ? 6 : 16);
 		const flag = this.#flagAt(p, e.pointerType);
 		const handle = this.#handleAt(p, e.pointerType);
-		if (e.pointerType === 'mouse' && e.button === 1) {
+		if (this.#onAxis(p) && !flag && !edge && (!handle || e.button === 1)) {
+			this.#gesture = { type: 'panY', start: p, range: this.#scaled(this.#y), moved: false };
+		} else if (e.pointerType === 'mouse' && e.button === 1) {
 			// The middle button always scrolls, whatever is below and in every mode.
 			this.#gesture = { type: 'pan', middle: true, start: p, view: { ...this.view }, moved: false };
 		} else if (flag) {
@@ -809,7 +841,7 @@ export class Chart extends Emitter {
 		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
 		const g = this.#gesture;
 		if (!g) {
-			this.#canvas.style.cursor = this.#handleAt(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.#canvas.style.cursor = this.#handleAt(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : this.#onAxis(p) ? 'ns-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
 			this.redraw();
 			return;
 		}
@@ -823,6 +855,15 @@ export class Chart extends Emitter {
 			this.setView(centre - at * span, centre + (1 - at) * span);
 			return;
 		}
+		if (g.type === 'pinchY') {
+			if (this.#pointers.size < 2) return;
+			const ys = [...this.#pointers.values()].map((q) => q.y).sort((a, b) => a - b);
+			const { top, height } = this.#plot;
+			const size = ((g.upper - g.lower) / Math.max(20, ys.at(-1) - ys[0])) * height;
+			const at = 1 - ((ys[0] + ys.at(-1)) / 2 - top) / height;
+			this.#setY((g.upper + g.lower) / 2 - at * size, size);
+			return;
+		}
 		if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < 4) return;
 		g.moved = true;
 		clearTimeout(g.timer);
@@ -832,6 +873,9 @@ export class Chart extends Emitter {
 			this.redraw();
 		} else if (g.type === 'level') {
 			g.drag(this.#toValue(p.y));
+		} else if (g.type === 'panY') {
+			const size = g.range.hi - g.range.lo;
+			this.#setY(g.range.lo + ((p.y - g.start.y) / this.#plot.height) * size, size);
 		} else if (g.type === 'pan') {
 			this.#canvas.style.cursor = 'grabbing';
 			const d = ((g.start.x - p.x) / this.#plot.width) * (g.view.to - g.view.from);
@@ -846,7 +890,7 @@ export class Chart extends Emitter {
 		const g = this.#gesture;
 		if (!g) return;
 		clearTimeout(g.timer);
-		if (g.type === 'pinch') {
+		if (g.type === 'pinch' || g.type === 'pinchY') {
 			// Wait until both fingers are up; the remaining one must not pan.
 			if (this.#pointers.size === 0) this.#gesture = null;
 			return;
@@ -858,7 +902,7 @@ export class Chart extends Emitter {
 			this.redraw();
 			return;
 		}
-		if (!g.moved && !cancelled && this.selection && g.type !== 'level' && !g.middle) {
+		if (!g.moved && !cancelled && this.selection && g.type !== 'level' && g.type !== 'panY' && !g.middle) {
 			const index = this.#toIndex(this.#position(e).x);
 			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);
 		}
@@ -877,8 +921,12 @@ export class Chart extends Emitter {
 		if (!this.recording?.length) return;
 		e.preventDefault();
 		const p = this.#position(e);
-		if (e.altKey) {
-			this.#zoomY(e.deltaY < 0 ? 1 / WHEEL_STEP : WHEEL_STEP, p.y);
+		// Mouse wheels report large steps, track pads many small ones.
+		const zoomFactor = (delta) => (Math.abs(delta) >= 50 || e.deltaMode !== 0 ? (delta < 0 ? 1 / WHEEL_STEP : WHEEL_STEP) : 1.01 ** delta);
+		if (e.altKey || this.#onAxis(p)) {
+			// Some systems turn the wheel sideways while Alt is pressed.
+			const delta = e.deltaY || (e.altKey ? e.deltaX : 0);
+			if (delta) this.#zoomY(zoomFactor(delta), p.y);
 			return;
 		}
 		// Horizontal movement, from a track pad or a tilting wheel, scrolls.
@@ -889,25 +937,46 @@ export class Chart extends Emitter {
 		}
 		const delta = e.deltaY || e.deltaX;
 		if (!delta) return;
-		// Mouse wheels report large steps, track pads many small ones.
-		const factor = Math.abs(delta) >= 50 || e.deltaMode !== 0 ? (delta < 0 ? 1 / WHEEL_STEP : WHEEL_STEP) : 1.01 ** delta;
-		this.zoom(factor, this.#toIndex(Math.min(Math.max(p.x, LEFT), LEFT + this.#plot.width)));
+		this.zoom(zoomFactor(delta), this.#toIndex(Math.min(Math.max(p.x, LEFT), LEFT + this.#plot.width)));
+	}
+
+	// ---- current axis ----------------------------------------------------
+	//
+	// Zooming and moving the axis works on its own scale, so a logarithmic axis
+	// is handled in decades. Any own range locks the axis; one that shows all of
+	// the automatic range returns to it.
+
+	#scaled(range) {
+		return this.yScale === 'log' ? { lo: Math.log10(range.min), hi: Math.log10(range.max) } : { lo: range.min, hi: range.max };
+	}
+
+	#scaledAt(y) { return this.yScale === 'log' ? Math.log10(this.#toValue(y)) : this.#toValue(y); }
+
+	/** Show [lo, lo + size) as far as possible within the automatic range. */
+	#setY(lo, size) {
+		const auto = this.#scaled(this.#autoY);
+		const now = this.#scaled(this.#y);
+		// An axis that was locked earlier may lie outside of the present data.
+		const limit = { lo: Math.min(auto.lo, now.lo), hi: Math.max(auto.hi, now.hi) };
+		const smallest = this.yScale === 'log' ? 0.05 : Math.max(1e-9, Math.max(Math.abs(auto.lo), Math.abs(auto.hi)) / 2000);
+		size = Math.min(limit.hi - limit.lo, Math.max(smallest, size));
+		lo = Math.min(limit.hi - size, Math.max(limit.lo, lo));
+		const slack = size * 1e-6;
+		if (lo <= auto.lo + slack && lo + size >= auto.hi - slack) {
+			this.yLock = null;
+			this.#y = this.#autoY;
+		} else {
+			this.yLock = this.yScale === 'log' ? { min: 10 ** lo, max: 10 ** (lo + size) } : { min: lo, max: lo + size };
+			this.#y = this.yLock; // the next event may come before the next frame
+		}
+		this.emit('ylock', !!this.yLock);
+		this.redraw();
 	}
 
 	#zoomY(factor, y) {
-		const { top, height } = this.#plot;
-		const f = Math.min(1, Math.max(0, 1 - (y - top) / height));
-		const { min, max } = this.#y;
-		if (this.yScale === 'log') {
-			const a = Math.log10(min), b = Math.log10(max), at = Math.log10(logValue(f, this.#y, height));
-			const from = Math.max(Math.log10(LOG_FLOOR), at - (at - a) * factor);
-			this.yLock = { min: 10 ** from, max: 10 ** Math.min(1, Math.max(from + 0.1, at + (b - at) * factor)) };
-		} else {
-			const at = min + f * (max - min);
-			this.yLock = { min: Math.max(Math.min(0, min), at - (at - min) * factor), max: Math.min(5, at + (max - at) * factor) };
-		}
-		this.emit('ylock', true);
-		this.redraw();
+		const { lo, hi } = this.#scaled(this.#y);
+		const at = this.#scaledAt(y);
+		this.#setY(at - (at - lo) * factor, (hi - lo) * factor);
 	}
 }
 
@@ -976,10 +1045,12 @@ export function timeLabel(seconds, step) {
 	return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
 }
 
-function tickLabel(value, max, scale) {
-	if (value === 0) return '0';
-	// On a linear axis all ticks share the unit of the largest one.
-	const reference = scale === 'log' ? value : max;
-	const [factor, unit] = [[1, 'A'], [1e-3, 'mA'], [1e-6, 'µA'], [1e-9, 'nA']].find(([f]) => Math.abs(reference) >= f * 0.9995) ?? [1e-9, 'nA'];
-	return `${Number((value / factor).toPrecision(4))} ${unit}`;
+// With `step` and `max` all labels of the axis share one unit and have the
+// digits that tell them apart; without, the value stands for itself.
+function tickLabel(value, step, max = value) {
+	if (Math.abs(value) < (step ?? 0) * 1e-6) return '0';
+	const [factor, unit] = [[1, 'A'], [1e-3, 'mA'], [1e-6, 'µA'], [1e-9, 'nA']].find(([f]) => Math.abs(max) >= f * 0.9995) ?? [1e-9, 'nA'];
+	if (!step) return `${Number((value / factor).toPrecision(4))} ${unit}`;
+	const number = (value / factor).toFixed(Math.max(0, Math.ceil(-Math.log10(step / factor) - 1e-9)));
+	return number.length > 5 ? number + unit : `${number} ${unit}`;
 }
