@@ -414,6 +414,8 @@ export class Chart extends Emitter {
 	 * Overlays of the measurement panels:
 	 *   { type: 'line', points: [{ index, value }] }
 	 *   { type: 'level', value, label, letter, onDrag(value) }  the last two are optional
+	 *   { type: 'delta', places: [{ from, to, low, high }], lines }  an arrow between two
+	 *     levels with text, at the place that is widest on the screen
 	 *   { type: 'areas', areas: [{ from, to, baseFrom, baseTo, levelFrom, levelTo }] }
 	 *   { type: 'spans', spans: [{ from, to, group }] }
 	 */
@@ -427,6 +429,8 @@ export class Chart extends Emitter {
 			ctx.stroke();
 		} else if (overlay.type === 'areas') {
 			this.#drawAreas(ctx, plot, overlay.areas);
+		} else if (overlay.type === 'delta') {
+			this.#drawDelta(ctx, plot, overlay);
 		} else if (overlay.type === 'level') {
 			this.#drawLevel(ctx, plot, overlay);
 		} else if (overlay.type === 'spans') {
@@ -601,6 +605,59 @@ export class Chart extends Emitter {
 			ctx.lineTo(plot.left + d - plot.height, plot.top + plot.height);
 		}
 		ctx.stroke();
+		ctx.restore();
+	}
+
+	#drawDelta(ctx, plot, { places, lines }) {
+		const right = plot.left + plot.width;
+		let best = null;
+		for (const place of places) {
+			if (place.to < this.view.from || place.from > this.view.to) continue;
+			const x0 = Math.max(plot.left, this.#toX(place.from));
+			const x1 = Math.min(right, this.#toX(place.to));
+			if (!best || x1 - x0 > best.x1 - best.x0) best = { x0, x1, place };
+		}
+		if (!best) return;
+		const { x0, x1, place } = best;
+		const font = '600 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+		ctx.save();
+		ctx.font = font;
+		const width = Math.max(...lines.map((t) => ctx.measureText(t).width)) + 12;
+		ctx.restore();
+		// Within the pulse if the text has room there, otherwise beside it
+		const needed = width + 9;
+		const x = Math.round(x1 - x0 >= needed + 16 ? (x0 + x1 - needed) / 2 : x1 + 14 < right ? x1 + 14 : x0 - 14) + 0.5;
+		const low = this.#toY(place.low);
+		const high = this.#toY(place.high);
+		ctx.setLineDash([]);
+		ctx.lineWidth = 1.5;
+		if (x < x0 || x > x1) for (const y of [low, high]) line(ctx, x < x0 ? x - 5 : x1, y, x < x0 ? x0 : x + 5, y);
+		line(ctx, x, low, x, high);
+		const head = Math.min(6, Math.abs(low - high) / 3);
+		for (const [y, d] of [[Math.min(low, high), head], [Math.max(low, high), -head]]) {
+			ctx.beginPath();
+			ctx.moveTo(x, y);
+			ctx.lineTo(x - 4, y + d);
+			ctx.lineTo(x + 4, y + d);
+			ctx.fill();
+		}
+
+		ctx.save();
+		ctx.font = font;
+		const height = lines.length * 16 + 6;
+		const left = x + 9 + width < right ? x + 9 : x - 9 - width;
+		// Half of the arrow may be cut off by a zoomed axis.
+		const limit = (y) => Math.min(plot.top + plot.height, Math.max(plot.top, y));
+		const top = Math.min(plot.top + plot.height - height - 2, Math.max(plot.top + 2, (limit(low) + limit(high)) / 2 - height / 2));
+		const color = ctx.fillStyle;
+		ctx.fillStyle = this.#colors.screen;
+		ctx.globalAlpha = 0.85;
+		ctx.fillRect(left, top, width, height);
+		ctx.globalAlpha = 1;
+		ctx.fillStyle = color;
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'middle';
+		lines.forEach((t, i) => ctx.fillText(t, left + 6, top + 11.5 + i * 16));
 		ctx.restore();
 	}
 

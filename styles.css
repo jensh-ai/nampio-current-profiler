@@ -162,6 +162,7 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .panel header button { min-height: 26px; min-width: 28px; padding: 0; border: 0; background: none; font-size: 18px; }
 .panel .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .panel .tile.main { grid-column: 1 / -1; }
+.panel .tile.main.half { grid-column: auto; min-width: 0; }
 .panel:has(> .tiles) { border-left-color: var(--trace); }
 .panel > .tiles .main .tile-value { font-size: 36px; }
 .group + .group { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--edge); }

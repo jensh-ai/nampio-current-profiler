@@ -26,8 +26,9 @@ import { BAR_COUNTS, analyzeHistogram, bars, percentile, shareBelow, valueAt } f
 import { MeterStats } from './meter.js';
 import { analyzePeriodic } from './periodic.js';
 
+/** `main` makes the value large: true for the whole width, 'half' for two side by side. */
 export function tile(label, parts, { main = false, title } = {}) {
-	return el('div', { class: `tile${main ? ' main' : ''}`, title },
+	return el('div', { class: `tile${main ? ' main' : ''}${main === 'half' ? ' half' : ''}`, title },
 		el('span', { class: 'tile-label' }, label),
 		el('span', { class: 'tile-value' }, parts.number, el('span', { class: 'unit' }, ` ${parts.unit}`)));
 }
@@ -79,8 +80,8 @@ function baseLoadPanel(host) {
 					tile('At', durationParts(r.at / ctx.recording.sampleRate)),
 				]
 				: [
-					tile(`Charge ${side} base`, charge(r.extraCharge), { main: true }),
-					tile('Mean while active', current(r.activeMean), { title: `Average ${side} the base load while the ${r.shape} lasts` }),
+					tile(`Charge ${side} base`, charge(r.extraCharge), { main: 'half' }),
+					tile('Mean while active', current(r.activeMean), { main: 'half', title: `Average ${side} the base load while the ${r.shape} lasts` }),
 					tile('Active time', durationParts(r.activeSeconds)),
 					tile(dip ? 'Deepest below base' : 'Peak above base', current(r.peak)),
 					tile('Base load', current(r.base), { title: 'Interpolated between both ends of the selection' }),
@@ -93,7 +94,16 @@ function baseLoadPanel(host) {
 			warning.hidden = !r.uneven;
 			reading.textContent = `Read as ${r.shape} (${mode === 'auto' ? 'detected' : 'chosen'}). `;
 			button.textContent = `Read as ${other()}`;
-			return [...(r.areas ? [{ type: 'areas', areas: r.areas }] : []), { type: 'line', points: r.line }];
+			const text = ({ number, unit }) => `${number} ${unit}`;
+			const line = { type: 'line', points: r.line };
+			if (r.kind === 'step') {
+				return [line, { type: 'delta', places: [{ from: r.at, to: r.at, low: r.before, high: r.after }], lines: [text(signed(r.jump))] }];
+			}
+			const places = r.areas.map((a) => ({ from: a.from, to: a.to, low: (a.baseFrom + a.baseTo) / 2, high: (a.levelFrom + a.levelTo) / 2 }));
+			const lines = [text(signed(dip ? -r.activeMean : r.activeMean))];
+			// The charge belongs to all pulses together
+			if (places.length === 1) lines.push(text(charge(r.extraCharge)));
+			return [{ type: 'areas', areas: r.areas }, line, { type: 'delta', places, lines }];
 		},
 	};
 }

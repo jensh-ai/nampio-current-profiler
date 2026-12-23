@@ -328,6 +328,8 @@ const steps = {
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
 		await page.click('#run');
 		await page.click('.dialog button:has-text("Replace")');
+		// The old recording also shows a first point, so wait for the new one
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start' && /^1 \/ /.test(document.querySelector('.trigger-position').textContent), null, { timeout: 15000 });
 		// Follow: the window stays on trigger points while data keeps coming
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'follow');
@@ -529,7 +531,7 @@ const steps = {
 		await page.click('.menu-item:has-text("Above or below")');
 		const box = await page.locator('#chart').boundingBox();
 		const x = (index) => box.x + 62 + (index / n) * (box.width - 72);
-		for (const [name, from, to, charge] of [['Above', 6000, 27000, 7.2], ['Below', 31000, 55000, 7]]) {
+		for (const [name, from, to, charge, mean] of [['Above', 6000, 27000, 7.2, 9], ['Below', 31000, 55000, 7, 7]]) {
 			await page.keyboard.down('Shift');
 			await page.mouse.move(x(from), box.y + 60);
 			await page.mouse.down();
@@ -540,7 +542,14 @@ const steps = {
 			assert.equal(await text(page, '.panel h3'), `${name} base load`);
 			const shown = await text(page, '.panel .main .tile-value');
 			assert.ok(shown.endsWith('mC') && Math.abs(parseFloat(shown) / charge - 1) < 0.01, shown);
+			const second = page.locator('.panel .main').nth(1);
+			assert.match(await second.innerText(), /Mean while active/);
+			assert.ok(Math.abs(parseFloat(await second.locator('.tile-value').innerText()) / mean - 1) < 0.01);
 			await page.screenshot({ path: `${OUT}pulse-${name.toLowerCase()}.png` });
+			await page.click('.panel button:text-is("Read as step")');
+			await page.waitForTimeout(200);
+			await page.screenshot({ path: `${OUT}step-${name.toLowerCase()}.png` });
+			await page.click('.panel button.link');
 		}
 		await context.close();
 	},
