@@ -36,7 +36,7 @@ each can be changed.
 | Saved voltage wins over the one stored in the PPK2 | Requested: settings are kept | Take the voltage of the instrument |
 | Default rate 100 kS/s, end after 17 minutes | Nothing is missed | Lower rate, or drop the oldest data |
 | Only the latest recording is kept in the browser | Simple, limited space | A list of recordings |
-| Energy uses the last voltage of the recording | Simple | Account for changes in between |
+| Changes of the voltage are a small tick, not a line | Calm chart | A lane for the voltage |
 | User gains are shown, not changed | Rarely needed | Editor in the calibration dialog |
 
 ## Not included yet

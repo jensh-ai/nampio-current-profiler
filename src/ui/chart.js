@@ -651,18 +651,24 @@ export class Chart extends Emitter {
 		const limit = (y) => Math.min(bottom, Math.max(plot.top, y));
 		box.top = Math.min(bottom - box.height - 2, Math.max(plot.top + 2, (limit(low) + limit(high)) / 2 - box.height / 2));
 
-		// Length: outside of the pulse, beyond its level
+		// Length: at the base, on the side without the pulse, where the signal is
+		// only a flat line. A base load near zero leaves no room there; then inside
+		// of the pulse, or beyond its level if that is too small.
 		if (time) {
 			const text = [duration((place.to - place.from) / this.recording.sampleRate)];
 			const size = measure(text);
-			const out = high < low ? -1 : 1;
-			// Keep clear of the trace, and stay on the screen
-			const y = Math.min(bottom - size.height - 10, Math.max(plot.top + size.height + 10, high + out * 14));
+			const pulse = high < low ? -1 : 1; // direction on the screen
+			const room = size.height + 19;
+			const fits = pulse < 0 ? low + room < bottom - 18 : low - room > plot.top;
+			const inside = x1 - x0 >= size.width + 8 && Math.abs(low - high) > box.height + 2 * room;
+			const [y, side] = fits ? [low - pulse * 14, -pulse]
+				: inside ? [Math.min(low + pulse * 12, bottom - 28), pulse] // above the text of the selection
+				: [Math.min(bottom - room, Math.max(plot.top + room - 9, high + pulse * 14)), pulse];
 			arrow(ctx, x0, y, x1, y);
 			const left = Math.min(right - size.width - 2, Math.max(plot.left + 2, (x0 + x1 - size.width) / 2));
-			let top = out < 0 ? y - size.height - 5 : y + 5;
+			let top = side < 0 ? y - size.height - 5 : y + 5;
 			const meets = left < box.left + box.width && left + size.width > box.left && top < box.top + box.height && top + size.height > box.top;
-			if (meets) top = out < 0 ? Math.max(plot.top, box.top - size.height - 2) : Math.min(bottom - size.height, box.top + box.height + 2);
+			if (meets) top = side < 0 ? Math.max(plot.top, box.top - size.height - 2) : Math.min(bottom - size.height, box.top + box.height + 2);
 			label(text, { ...size, left, top });
 		}
 		label(lines, box);
@@ -670,34 +676,62 @@ export class Chart extends Emitter {
 	}
 
 	// Markers have a filled flag, which can be dragged and clicked. Changes of
-	// voltage and output are facts and only have a label.
+	// voltage and output are facts: a small tick at the upper edge with a label,
+	// and a line across the plot only while the mouse points at it.
 	#drawEvents(ctx, plot) {
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'top';
 		ctx.lineWidth = 1;
+		ctx.fillStyle = ctx.strokeStyle = this.#colors.event;
 		this.#flags = [];
-		let free = -Infinity;
+		const markers = [];
+		const facts = [];
 		for (const event of [...this.recording.events].sort((a, b) => a.index - b.index)) {
 			const x = Math.round(this.#toX(event.index)) + 0.5;
 			if (x < plot.left - 200 || x > plot.left + plot.width) continue;
-			ctx.fillStyle = ctx.strokeStyle = this.#colors.event;
+			(event.type === 'marker' ? markers : facts).push({ event, x });
+		}
+		const taken = [];
+		let free = -Infinity;
+		for (const { event, x } of markers) {
 			ctx.setLineDash([3, 3]);
 			line(ctx, x, 2, x, plot.top + plot.height);
 			ctx.setLineDash([]);
-			const movable = event.type === 'marker';
 			let right = x + 6;
 			if (x > free) {
 				const width = ctx.measureText(event.label).width;
 				right = x + width + 8;
 				free = right + 2;
-				if (movable) {
-					ctx.fillRect(x, 0, width + 8, TOP - 1);
-					ctx.fillStyle = this.#colors.screen;
-				}
+				ctx.fillRect(x, 0, width + 8, TOP - 1);
+				ctx.fillStyle = this.#colors.screen;
 				ctx.fillText(event.label, x + 4, 2);
+				ctx.fillStyle = this.#colors.event;
 			}
-			if (movable) this.#flags.push({ event, left: x - 3, right });
+			taken.push({ left: x - 3, right });
+			this.#flags.push({ event, left: x - 3, right });
 		}
+
+		const cursor = this.#gesture ? null : this.#cursor;
+		const pointed = cursor && cursor.y < TOP + 10
+			? facts.filter((f) => Math.abs(f.x - cursor.x) < 6).sort((a, b) => Math.abs(a.x - cursor.x) - Math.abs(b.x - cursor.x))[0]
+			: null;
+		facts.forEach((fact, k) => {
+			line(ctx, fact.x, 3, fact.x, plot.top + 5);
+			// Of several close changes the last one counts
+			const right = fact.x + ctx.measureText(fact.event.label).width + 8;
+			const covered = facts[k + 1]?.x < right || taken.some((t) => t.left < right && t.right > fact.x);
+			if (!covered && fact !== pointed && !(pointed?.x < right && pointed.x > fact.x - 100)) ctx.fillText(fact.event.label, fact.x + 4, 2);
+		});
+		if (!pointed) return;
+		ctx.setLineDash([3, 3]);
+		line(ctx, pointed.x, 3, pointed.x, plot.top + plot.height);
+		ctx.setLineDash([]);
+		const width = ctx.measureText(pointed.event.label).width;
+		const left = Math.min(pointed.x + 1, plot.left + plot.width - width - 8);
+		ctx.fillStyle = this.#colors.screen;
+		ctx.fillRect(left, 0, width + 8, TOP - 1);
+		ctx.fillStyle = this.#colors.event;
+		ctx.fillText(pointed.event.label, left + 3, 2);
 	}
 
 	#flagAt(p, pointerType) {

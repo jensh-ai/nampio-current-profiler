@@ -17,6 +17,7 @@ export const DEFAULTS = Object.freeze({
 	// view
 	span: 10, // seconds visible while following live data
 	yScale: 'linear', // 'linear' | 'log'
+	tool: 'pan', // what dragging does: 'pan' | 'select'
 	theme: 'light', // 'light' | 'dark'
 	digitalChannels: 0, // bit mask of visible channels
 	chargeInAh: false,

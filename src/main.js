@@ -6,7 +6,7 @@ import { bytes, chargeParts, duration, durationParts, si, siParts } from './core
 import { DEVICE_TYPES, deviceType } from './devices/registry.js';
 import { estimateCsvSize, exportCsv } from './io/csv.js';
 import { IMPORT_ACCEPT, download, exportNampio, exportPpk2, fileName, importFile } from './io/files.js';
-import { MEASUREMENTS, tile } from './measure/registry.js';
+import { MEASUREMENTS, energyTile, tile } from './measure/registry.js';
 import { Chart } from './ui/chart.js';
 import { aboutDialog, calibrationDialog, firmwareDialog } from './ui/dialogs.js';
 import { $, attachMenu, dialog, el, menuItem, menuTitle, toast } from './ui/dom.js';
@@ -160,16 +160,16 @@ async function setVoltage(value) {
 	const volt = Math.round(value * 100) / 100;
 	settings.set('voltage', volt);
 	await command((d) => d.setVoltage(volt));
-	if (measuring) {
-		recording.meta.voltage = volt;
-		recording.addEvent('voltage', `${volt.toFixed(2)} V`);
+	// If the command has failed, the instrument still has the old voltage.
+	if (measuring && device?.state.voltage === volt && recording.lastVoltage !== volt) {
+		recording.addEvent('voltage', `${volt.toFixed(2)} V`).volt = volt;
 	}
 	renderDevice();
 }
 
 async function setOutput(on) {
 	await command((d) => d.setPower(on));
-	if (measuring) recording.addEvent('output', on ? 'on' : 'off');
+	if (measuring) recording.addEvent('output', on ? 'output on' : 'output off');
 }
 
 async function setMode(mode) {
@@ -234,13 +234,11 @@ function appendToRecording() {
 	decimator = new Decimator(Math.round(device.capabilities.sampleRate / recording.sampleRate));
 	const changes = [];
 	if (meta.mode && meta.mode !== mode) changes.push(mode);
-	if (meta.voltage !== voltage) {
-		changes.push(`${voltage.toFixed(2)} V`);
-		if (meta.voltage) toast(`The voltage was ${meta.voltage.toFixed(2)} V before. The energy of the whole recording is now calculated with ${voltage.toFixed(2)} V.`, { level: 'warning' });
-	}
+	const changed = recording.lastVoltage !== voltage;
+	if (changed) changes.push(`${voltage.toFixed(2)} V`);
 	meta.mode = mode;
-	meta.voltage = voltage;
-	recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' '));
+	const event = recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' '));
+	if (changed) event.volt = voltage;
 	saved = false;
 	store.resume(recording);
 	trigger.arm();
@@ -434,7 +432,6 @@ function scheduleReadouts() {
 
 function statTiles(range) {
 	const s = recording && range ? recording.stats(range.from, range.to) : null;
-	const volt = recording?.meta.voltage;
 	const inAh = settings.get('chargeInAh');
 	return [
 		tile('Average', siParts(s?.mean, 'A'), { main: true }),
@@ -442,7 +439,7 @@ function statTiles(range) {
 		tile('Min', siParts(s?.min, 'A')),
 		tile('Time', durationParts(s ? s.seconds : NaN)),
 		tile('Charge', chargeParts(s?.charge, inAh)),
-		volt ? tile('Energy', siParts(s ? s.charge * volt : NaN, 'J'), { title: `At ${volt.toFixed(2)} V` }) : null,
+		s ? energyTile('Energy', recording.energy(range.from, range.to)) : null,
 	].filter(Boolean);
 }
 
@@ -473,7 +470,6 @@ function renderPanels(only) {
 		const ctx = {
 			recording, from: range.from, to: range.to,
 			source: chart.selection ? 'selection' : 'window',
-			voltage: recording.meta.voltage,
 			chargeInAh: settings.get('chargeInAh'),
 		};
 		for (const [id, panel] of panels) {
@@ -751,7 +747,7 @@ function wire() {
 
 	$('#fit').addEventListener('click', () => chart.fit());
 	$('#live').addEventListener('click', () => chart.setFollow(!chart.follow));
-	$('#tool').addEventListener('click', () => { chart.tool = chart.tool === 'pan' ? 'select' : 'pan'; pressed($('#tool'), chart.tool === 'select'); });
+	$('#tool').addEventListener('click', () => settings.set('tool', settings.get('tool') === 'select' ? 'pan' : 'select'));
 	$('#marker').addEventListener('click', addMarker);
 	$('#ylock').addEventListener('click', () => chart.setYLock(!chart.yLock));
 	$('#ylog').addEventListener('click', () => settings.set('yScale', settings.get('yScale') === 'log' ? 'linear' : 'log'));
@@ -772,6 +768,7 @@ function wire() {
 	chart.on('markermoved', markersChanged);
 	chart.on('ylock', (on) => pressed($('#ylock'), on));
 
+	settings.on('tool', (tool) => { chart.tool = tool; pressed($('#tool'), tool === 'select'); });
 	settings.on('yScale', (scale) => { chart.setYScale(scale); pressed($('#ylog'), scale === 'log'); });
 	settings.on('theme', applyTheme);
 	settings.on('digitalChannels', (mask) => { chart.channels = mask; chart.redraw(); });
@@ -820,6 +817,8 @@ function wire() {
 
 async function main() {
 	chart.yScale = settings.get('yScale');
+	chart.tool = settings.get('tool');
+	pressed($('#tool'), chart.tool === 'select');
 	chart.channels = settings.get('digitalChannels');
 	pressed($('#ylog'), chart.yScale === 'log');
 	chart.view = { from: 0, to: settings.get('span') * settings.get('sampleRate') };

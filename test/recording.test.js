@@ -81,3 +81,33 @@ test('decimation averages across packets and keeps short logic pulses', () => {
 	assert.deepEqual([...b.current], [3, 5]);
 	assert.deepEqual([...b.logic], [1, 2]);
 });
+
+test('energy counts every part with its own voltage', () => {
+	const r = new Recording({ sampleRate: 1000, voltage: 3 });
+	const add = (n, v) => r.append(new Float32Array(n).fill(v), new Uint8Array(n));
+	add(10000, 10e-3);
+	r.addEvent('voltage', '2.50 V').volt = 2.5; // replaced at the same place
+	r.addEvent('voltage', '1.80 V').volt = 1.8;
+	add(10000, 10e-3);
+	const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ${b}`);
+	const all = r.energy(0, 20000);
+	near(all.value, 0.48);
+	assert.deepEqual([all.min, all.max], [1.8, 3]);
+	near(r.energy(0, 10000).value, 0.3);
+	near(r.energy(9000, 11000).value, 0.048);
+	near(r.energy(10000, 1e9).value, 0.18);
+	assert.deepEqual(r.voltages(10000, 20000), [{ from: 10000, to: 20000, volt: 1.8 }]);
+	assert.equal(r.lastVoltage, 1.8);
+});
+
+test('energy of old recordings: the first voltage is unknown', () => {
+	const r = new Recording({ sampleRate: 1000, voltage: 1.8 });
+	r.append(new Float32Array(2000).fill(1e-3), new Uint8Array(2000));
+	r.addEvent('voltage', '1.80 V', 1000);
+	assert.equal(r.energy(0, 2000).value, null);
+	assert.equal(r.energy(0, 1000), null);
+	assert.ok(Math.abs(r.energy(1000, 2000).value - 1.8e-3) < 1e-9);
+	r.meta.voltage = null;
+	r.events = [];
+	assert.equal(r.energy(0, 2000), null);
+});

@@ -17,7 +17,7 @@
 // }
 // host.refresh() asks for an update of this panel, e.g. after an option was changed;
 // host.setTitle(text) changes the heading of the panel.
-// ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
+// ctx: { recording, from, to, source: 'selection' | 'window', chargeInAh }
 import { chargeParts, duration, durationParts, si, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
 import { HistogramView, barRange, percent } from '../ui/histogram-view.js';
@@ -31,6 +31,18 @@ export function tile(label, parts, { main = false, title } = {}) {
 	return el('div', { class: `tile${main ? ' main' : ''}${main === 'half' ? ' half' : ''}`, title },
 		el('span', { class: 'tile-label' }, label),
 		el('span', { class: 'tile-value' }, parts.number, el('span', { class: 'unit' }, ` ${parts.unit}`)));
+}
+
+/** Tile for the result of Recording.energy(); null if no voltage is known. */
+export function energyTile(label, energy) {
+	if (!energy) return null;
+	const { value, min, max } = energy;
+	const mixed = min !== max;
+	const node = tile(label, siParts(value, 'J'), { title: value === null
+		? 'The voltage at the beginning of this range is not known'
+		: mixed ? `Calculated part by part, with voltages from ${min.toFixed(2)} to ${max.toFixed(2)} V` : `At ${min.toFixed(2)} V` });
+	if (mixed && value !== null) node.append(el('span', { class: 'tile-extra' }, `${min.toFixed(2)}–${max.toFixed(2)} V`));
+	return node;
 }
 
 const note = (text) => el('p', { class: 'note' }, text);
@@ -86,7 +98,7 @@ function baseLoadPanel(host) {
 					tile(dip ? 'Deepest below base' : 'Peak above base', current(r.peak)),
 					tile('Base load', current(r.base), { title: 'Interpolated between both ends of the selection' }),
 					tile('Total charge', charge(r.totalCharge)),
-					ctx.voltage ? tile(`Energy ${side} base`, siParts(r.extraCharge * ctx.voltage, 'J')) : null,
+					energyTile(`Energy ${side} base`, r.extraEnergy),
 				];
 			({ kind: used, detected } = r);
 			say('');

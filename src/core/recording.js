@@ -81,7 +81,9 @@ function addBlock(acc, level, b) {
 
 /**
  * Metadata: { sampleRate, startTime (ms epoch), voltage (V), mode, device, notes }
- * Events: [{ index, type, label }], e.g. markers and changes of the supply.
+ * `voltage` is the one at the start.
+ * Events: [{ index, type, label, volt? }], e.g. markers and changes of the
+ * supply; `volt` is the voltage from there on, if it has changed.
  */
 export class Recording extends Emitter {
 	constructor(meta = {}) {
@@ -122,6 +124,60 @@ export class Recording extends Emitter {
 		this.events.push(event);
 		this.emit('event', event);
 		return event;
+	}
+
+	/** Parts of [from, to) with a constant voltage; `volt` is null if unknown. */
+	voltages(from, to) {
+		from = Math.max(0, Math.round(from));
+		to = Math.min(this.length, Math.round(to));
+		// Recordings of the first versions have the voltage only in the label, and
+		// `meta` was overwritten with the last one, so that the first is lost.
+		let volt = this.meta.voltage || null;
+		const changes = [];
+		for (const event of this.events) {
+			const old = event.type === 'voltage' || event.type === 'append' ? parseFloat(/([\d.]+) V$/.exec(event.label)?.[1]) : NaN;
+			if (Number.isFinite(event.volt)) changes.push({ index: event.index, volt: event.volt });
+			else if (old) { changes.push({ index: event.index, volt: old }); volt = null; }
+		}
+		changes.sort((a, b) => a.index - b.index);
+		const parts = [];
+		let start = from;
+		for (const change of changes) {
+			const index = Math.min(to, change.index);
+			if (index > start) {
+				if (parts.at(-1)?.volt === volt) parts.at(-1).to = index;
+				else parts.push({ from: start, to: index, volt });
+				start = index;
+			}
+			volt = change.volt;
+		}
+		if (to > start) {
+			if (parts.length && parts.at(-1).volt === volt) parts.at(-1).to = to;
+			else parts.push({ from: start, to, volt });
+		}
+		return parts;
+	}
+
+	/** Voltage at the end of the recording, or null. */
+	get lastVoltage() {
+		return this.events.filter((e) => Number.isFinite(e.volt)).sort((a, b) => a.index - b.index).at(-1)?.volt ?? this.meta.voltage ?? null;
+	}
+
+	/**
+	 * Energy in joule, with the voltage that was set at each time. `value` is null
+	 * if a part of the voltage is unknown; the result is null if all of it is.
+	 * `charge(from, to)` replaces the charge of a part, e.g. to subtract a base load.
+	 */
+	energy(from, to, charge = (a, b) => this.stats(a, b)?.charge) {
+		const parts = this.voltages(from, to);
+		const known = parts.filter((p) => p.volt !== null).map((p) => p.volt);
+		if (!known.length) return null;
+		let value = 0;
+		for (const part of parts) {
+			const coulomb = charge(part.from, part.to);
+			if (Number.isFinite(coulomb)) value += coulomb * part.volt; // else: all samples are lost
+		}
+		return { value: known.length === parts.length ? value : null, min: Math.min(...known), max: Math.max(...known) };
 	}
 
 	at(index) {

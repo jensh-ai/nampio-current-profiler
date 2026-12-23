@@ -28,8 +28,10 @@ A ZIP archive (deflate) with three files:
 }
 ```
 
-`startTime` is in milliseconds since 1970. Event types are `marker`, `voltage`
-and `output`. Readers must ignore fields they do not know. `formatVersion`
+`startTime` is in milliseconds since 1970. Event types are `marker`, `voltage`,
+`output` and `append` (a later measurement starts here). `meta.voltage` is the
+voltage at the start; an event with a number in `volt` changes it from there on.
+The first versions wrote no `volt`, and the last voltage to `meta.voltage`. Readers must ignore fields they do not know. `formatVersion`
 changes only if old readers would misinterpret the file.
 
 With NumPy:

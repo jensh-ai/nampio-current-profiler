@@ -449,11 +449,13 @@ const steps = {
 		// It is stored as one recording, and can be continued after a reload.
 		// The voltage has changed meanwhile, and "stop after one" must not react
 		// to trigger points of the first part.
+		await page.click('#tool');
 		await page.waitForTimeout(500);
 		await page.reload();
 		await page.waitForFunction(() => document.querySelector('#statusRight').textContent !== '');
 		assert.equal(await seconds(), second);
 		await page.click('#voltUp');
+		assert.equal(await page.getAttribute('#tool', 'aria-pressed'), 'true'); // kept over the reload
 		await page.click('#trigger');
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
 		await page.click('#connect');
@@ -461,8 +463,12 @@ const steps = {
 		await page.waitForFunction(() => !document.querySelector('#run').disabled);
 		await page.click('#run');
 		await page.click('.dialog button:text-is("Append")');
-		await page.waitForSelector('.toast:has-text("energy")');
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
 		await stopped();
+		await page.click('#fit');
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: `${OUT}voltages.png` });
+		assert.match(await text(page, '#readWindow .tiles'), /3\.00–3\.10 V/);
 		assert.ok((await seconds()) > second + 0.5, `${await seconds()} after ${second}`);
 		const events = await page.evaluate(async () => {
 			const { RecordingStore } = await import('/src/core/storage.js');
@@ -601,6 +607,36 @@ const steps = {
 			await page.screenshot({ path: `${OUT}step-${name.toLowerCase()}.png` });
 			await page.click('.panel button.link');
 		}
+		await context.close();
+	},
+
+	async 'base load: a pulse from sleep'() {
+		const { context, page } = await open();
+		const { Recording } = await import('../../src/core/recording.js');
+		const { exportNampio } = await import('../../src/io/nampio.js');
+		const recording = new Recording({ sampleRate: 10000, startTime: 0, voltage: 3 });
+		const n = 60000;
+		recording.append(Float32Array.from({ length: n }, (_, i) => 5e-6 + (i > 12000 && i < 24000 ? 9e-3 : i > 40000 && i < 41500 ? 6e-3 : 0)), new Uint8Array(n));
+		recording.addEvent('voltage', '3.10 V', 30000).volt = 3.1;
+		recording.addEvent('voltage', '3.20 V', 30400).volt = 3.2;
+		recording.addEvent('voltage', '3.30 V', 30800).volt = 3.3;
+		await page.setInputFiles('#filePicker', { name: 'p.nampio', mimeType: 'application/zip', buffer: Buffer.from(await (await exportNampio(recording)).arrayBuffer()) });
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Above or below")');
+		const box = await page.locator('#chart').boundingBox();
+		const x = (index) => box.x + 62 + (index / n) * (box.width - 72);
+		for (const [name, from, to] of [['wide', 6000, 27000], ['narrow', 35000, 50000]]) {
+			await page.keyboard.down('Shift');
+			await page.mouse.move(x(from), box.y + 60);
+			await page.mouse.down();
+			await page.mouse.move(x(to), box.y + 60, { steps: 5 });
+			await page.mouse.up();
+			await page.keyboard.up('Shift');
+			if (name === 'narrow') await page.mouse.move(x(30400), box.y + 8);
+			await page.waitForTimeout(400);
+			await page.screenshot({ path: `${OUT}sleep-${name}.png` });
+		}
+		assert.match(await text(page, '#readWindow .tiles'), /3\.00–3\.30 V/);
 		await context.close();
 	},
 

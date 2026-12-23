@@ -63,11 +63,16 @@ function pulse(recording, from, to, bins, head, tail, levelStart, levelEnd) {
 
 	const rate = recording.sampleRate;
 	const noise = robustSigma([...head, ...tail].map((b) => b.mean));
-	let baseCharge = 0;
+	// Exact integral of the base line, which is straight between its corners
+	const baseCharge = (a, b) => {
+		const corners = [a, Math.min(b, Math.max(a, t0)), Math.min(b, Math.max(a, t1)), b];
+		let sum = 0;
+		for (let k = 1; k < corners.length; k++) sum += ((base(corners[k - 1]) + base(corners[k])) / 2) * (corners[k] - corners[k - 1]);
+		return sum / rate;
+	};
 	let above = 0;
 	let below = 0;
 	for (const b of bins) {
-		baseCharge += (base(b.mid) * b.width) / rate;
 		const d = b.mean - base(b.mid);
 		if (d > 4 * noise) above += d * b.width;
 		if (d < -4 * noise) below -= d * b.width;
@@ -96,7 +101,8 @@ function pulse(recording, from, to, bins, head, tail, levelStart, levelEnd) {
 	const activeSeconds = activeSamples / rate;
 	const activeMean = activeSeconds > 0 ? activeCharge / activeSeconds : NaN;
 	const total = recording.stats(from, to);
-	const extraCharge = sign * (total.charge - (baseCharge * (to - from)) / bins.reduce((n, b) => n + b.width, 0));
+	const extra = (a, b) => sign * (recording.stats(a, b).charge - baseCharge(a, b));
+	const extraCharge = extra(from, to);
 	return {
 		shape: sign > 0 ? 'peak' : 'dip',
 		// The straight line between the ends only makes sense for similar levels
@@ -106,6 +112,7 @@ function pulse(recording, from, to, bins, head, tail, levelStart, levelEnd) {
 		base: (levelStart + levelEnd) / 2,
 		totalCharge: total.charge,
 		extraCharge, // positive in the direction of the pulse, like the following
+		extraEnergy: recording.energy(from, to, extra), // see Recording.energy()
 		peak: height,
 		activeSeconds,
 		activeMean,

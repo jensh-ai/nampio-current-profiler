@@ -13,7 +13,7 @@ function examplePanel(host) {
 	const body = el('div');
 	return {
 		body,
-		update({ recording, from, to, source, voltage, chargeInAh }) {
+		update({ recording, from, to, source, chargeInAh }) {
 			const s = recording.stats(from, to);
 			body.replaceChildren(el('div', { class: 'tiles' }, tile('Crest factor', siParts(s.max / s.mean, ''))));
 			return []; // overlays for the chart
@@ -38,6 +38,7 @@ Useful methods of `Recording`:
 | --- | --- |
 | `stats(from, to)` | exact `min`, `max`, `mean`, `charge`, `seconds`, `lost` |
 | `bins(from, to, size, true)` | arrays `min`, `max`, `mean` per `size` samples |
+| `energy(from, to)` | energy with the voltage of each part, see `energyTile()` |
 | `at(index)`, `slice(from, to)` | single samples, copies |
 
 Do not loop over all samples of a long range; reduce it with `bins()` first

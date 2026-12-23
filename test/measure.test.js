@@ -27,6 +27,14 @@ test('a peak on a drifting base load', () => {
 	assert.equal(analyzeBaseLoad(r, 50000, r.length, 'pulse').uneven, true); // starts inside the peak
 });
 
+test('the energy of a pulse follows the voltage', () => {
+	const r = synth(10, 10000, (t) => 2e-3 + (t > 4 && t < 6 ? 10e-3 : 0));
+	r.meta.voltage = 3;
+	close(analyzeBaseLoad(r, 0, r.length).extraEnergy.value, 60e-3, 0.01);
+	r.addEvent('voltage', '2.00 V', 50000).volt = 2;
+	close(analyzeBaseLoad(r, 0, r.length).extraEnergy.value, 50e-3, 0.01);
+});
+
 test('a dip is a pulse below the base load', () => {
 	const r = synth(10, 10000, (t) => 30e-3 - (t > 4 && t < 6 ? 20e-3 : 0) - (t > 5 && t < 5.001 ? 5e-3 : 0));
 	const a = analyzeBaseLoad(r, 0, r.length);
