@@ -425,6 +425,56 @@ const steps = {
 		await context.close();
 	},
 
+	async 'append: continues the recording, also after a reload'() {
+		const { context, page } = await open();
+		const seconds = async () => { await page.waitForTimeout(300); return parseFloat(await text(page, '#statusRight')); };
+		const stopped = () => page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start');
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(2500);
+		await page.click('#run');
+		await stopped();
+		const first = await seconds();
+		await page.click('#run');
+		await page.waitForSelector('.dialog');
+		await page.screenshot({ path: `${OUT}append-dialog.png` });
+		await page.click('.dialog button:text-is("Append")');
+		await page.waitForTimeout(1500);
+		assert.ok((await seconds()) > first + 1);
+		await page.click('#run');
+		await stopped();
+		const second = await seconds();
+		await page.click('#fit');
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: `${OUT}appended.png` });
+		// It is stored as one recording, and can be continued after a reload.
+		// The voltage has changed meanwhile, and "stop after one" must not react
+		// to trigger points of the first part.
+		await page.waitForTimeout(500);
+		await page.reload();
+		await page.waitForFunction(() => document.querySelector('#statusRight').textContent !== '');
+		assert.equal(await seconds(), second);
+		await page.click('#voltUp');
+		await page.click('#trigger');
+		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Demo")');
+		await page.waitForFunction(() => !document.querySelector('#run').disabled);
+		await page.click('#run');
+		await page.click('.dialog button:text-is("Append")');
+		await page.waitForSelector('.toast:has-text("energy")');
+		await stopped();
+		assert.ok((await seconds()) > second + 0.5, `${await seconds()} after ${second}`);
+		const events = await page.evaluate(async () => {
+			const { RecordingStore } = await import('/src/core/storage.js');
+			await new Promise((r) => setTimeout(r, 500));
+			return (await new RecordingStore().restore()).events.filter((e) => e.type === 'append').map((e) => [e.index, e.label]);
+		});
+		assert.equal(events.length, 2);
+		assert.ok(Math.abs(events[0][0] - first * 1e5) < 100); // the display is rounded
+		assert.match(events[1][1], /^appended \d\d:\d\d:\d\d \d\.\d\d V$/);
+		await context.close();
+	},
+
 	async 'markers: move, rename, delete'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

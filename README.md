@@ -33,7 +33,8 @@ asking.
   keep the latest one in view at a place of your choice, or stop after one
 - Live view, zoom and scroll both axes with mouse, track pad and touch, overview
   of the whole recording, logarithmic axis, markers, full screen
-- The current recording is kept in the browser and survives a reload
+- The current recording is kept in the browser and survives a reload; a new
+  measurement replaces it or is appended to it
 - Opens and saves its own files and the `.ppk2` files of Nordic's app; CSV and
   PNG export
 - Shows the firmware version and the calibration values, with backup.

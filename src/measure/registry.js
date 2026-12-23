@@ -103,7 +103,7 @@ function baseLoadPanel(host) {
 			const lines = [text(signed(dip ? -r.activeMean : r.activeMean))];
 			// The charge belongs to all pulses together
 			if (places.length === 1) lines.push(text(charge(r.extraCharge)));
-			return [{ type: 'areas', areas: r.areas }, line, { type: 'delta', places, lines }];
+			return [{ type: 'areas', areas: r.areas }, line, { type: 'delta', places, lines, time: true }];
 		},
 	};
 }

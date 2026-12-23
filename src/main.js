@@ -52,7 +52,7 @@ async function connect(type) {
 		await openDevice(next);
 		if (next.info.simulated) {
 			await next.setPower(true);
-			if (saved || !recording) await start();
+			if (!recording) await start();
 		}
 	} catch (error) {
 		// Closing the browser's chooser is not an error.
@@ -197,17 +197,79 @@ async function toggleOutput() {
 
 // ---- recording -----------------------------------------------------------
 
+/** Why the present recording cannot be continued with this instrument, or null. */
+function appendProblem() {
+	const factor = device.capabilities.sampleRate / recording.sampleRate;
+	if (!!recording.meta.device?.simulated !== !!device.info.simulated) return 'Simulated and real measurements cannot be joined.';
+	if (factor < 1 - 1e-9 || Math.abs(factor - Math.round(factor)) > 1e-6) return 'The instrument cannot measure at the sample rate of this recording.';
+	if (recording.length >= MAX_SAMPLES) return 'It has the maximum length, so nothing can be appended.';
+	return null;
+}
+
+/** Ask what to do with the present recording: 'append', 'replace' or null for nothing. */
+async function askForRecording() {
+	const problem = appendProblem();
+	const answer = await dialog(
+		'There is already a recording',
+		[
+			el('p', {}, `It is ${duration(recording.duration)} long${saved ? '' : ' and has not been saved as a file'}.`),
+			el('p', { class: 'note' }, problem ?? 'Appended samples follow directly after the last one. A mark shows the place, the pause between is not part of the time axis.'),
+		],
+		[
+			{ label: 'Cancel', value: null },
+			{ label: 'Replace', value: 'replace', primary: !!problem && saved },
+			saved ? null : { label: 'Save, then replace', value: 'save', primary: !!problem },
+			problem ? null : { label: 'Append', value: 'append', primary: true },
+		].filter(Boolean),
+	);
+	if (answer !== 'save') return answer;
+	await saveNative();
+	return saved ? 'replace' : null; // keep it if saving has failed
+}
+
+/** Continue the present recording with its own sample rate. */
+function appendToRecording() {
+	const { voltage, mode } = device.state;
+	const { meta } = recording;
+	decimator = new Decimator(Math.round(device.capabilities.sampleRate / recording.sampleRate));
+	const changes = [];
+	if (meta.mode && meta.mode !== mode) changes.push(mode);
+	if (meta.voltage !== voltage) {
+		changes.push(`${voltage.toFixed(2)} V`);
+		if (meta.voltage) toast(`The voltage was ${meta.voltage.toFixed(2)} V before. The energy of the whole recording is now calculated with ${voltage.toFixed(2)} V.`, { level: 'warning' });
+	}
+	meta.mode = mode;
+	meta.voltage = voltage;
+	recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' '));
+	saved = false;
+	store.resume(recording);
+	trigger.arm();
+	chart.setFollow(true);
+	chart.setSpan(settings.get('span') * recording.sampleRate);
+}
+
 async function start() {
 	if (!device || measuring || switching) return;
-	if (recording?.length && !saved && settings.get('confirmReplace')) {
-		const answer = await dialog(
-			'Replace the current recording?',
-			el('p', {}, `It is ${duration(recording.duration)} long and has not been saved as a file.`),
-			[{ label: 'Cancel', value: null }, { label: 'Replace', value: 'replace' }, { label: 'Save first', value: 'save', primary: true }],
-		);
-		if (!answer || !device) return;
-		if (answer === 'save') await saveNative();
+	let append = false;
+	if (recording?.length && settings.get('confirmReplace')) {
+		const answer = await askForRecording();
+		// The dialog takes a while, so the instrument may be gone or already busy.
+		if (!answer || !device || measuring || switching) return;
+		append = answer === 'append' && !appendProblem();
+		if (answer === 'append' && !append) return;
 	}
+	if (append) appendToRecording();
+	else newRecording();
+	const mode = device.capabilities.modes.find((m) => m.id === device.state.mode);
+	if (mode?.sourcesPower && device.state.power === false) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
+	measuring = true;
+	await syncSampling();
+	if (!device?.state.sampling) measuring = false; // it could not be started
+	wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+	renderAll();
+}
+
+function newRecording() {
 	const native = device.capabilities.sampleRate;
 	const rate = Math.min(native, settings.get('sampleRate'));
 	decimator = new Decimator(Math.max(1, Math.round(native / rate)));
@@ -224,13 +286,6 @@ async function start() {
 	chart.setRecording(recording, settings.get('span') * recording.sampleRate);
 	trigger.setRecording(recording);
 	chart.setFollow(true);
-	const mode = device.capabilities.modes.find((m) => m.id === device.state.mode);
-	if (mode?.sourcesPower && device.state.power === false) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
-	measuring = true;
-	await syncSampling();
-	if (!device?.state.sampling) measuring = false; // it could not be started
-	wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
-	renderAll();
 }
 
 async function stop() {
@@ -609,7 +664,7 @@ function setupMenu(refresh) {
 		menuItem('Dark case', () => settings.set('theme', settings.get('theme') === 'dark' ? 'light' : 'dark'), { checked: settings.get('theme') === 'dark' }),
 		menuTitle('Behaviour'),
 		toggle('Reconnect automatically', 'autoConnect', 'To an instrument you allowed before'),
-		toggle('Ask before replacing a recording', 'confirmReplace'),
+		toggle('Ask before replacing a recording', 'confirmReplace', 'Also offers to append to it'),
 	];
 }
 

@@ -72,6 +72,13 @@ export class RecordingStore {
 		this.#failed = false;
 	}
 
+	/** Go on mirroring a recording that gets more samples. */
+	resume(recording) {
+		if (recording !== this.#recording || this.#failed) return this.attach(recording);
+		clearInterval(this.#timer);
+		this.#timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
+	}
+
 	/** Stop the periodic flush after writing the rest. */
 	async finish() {
 		clearInterval(this.#timer);

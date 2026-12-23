@@ -17,6 +17,7 @@ export class TriggerBar {
 	#recording = null;
 	#scanner = null;
 	#current = -1; // index of the point with the line, -1 for none
+	#since = 0; // following ignores trigger points before this sample
 	#armedAt = 0; // single mode: first sample that may trigger
 	#shown = null; // while following: { point, at: time of the jump }
 	#onSingle;
@@ -39,8 +40,15 @@ export class TriggerBar {
 
 	setRecording(recording) {
 		this.#recording = recording;
-		this.#armedAt = 0;
+		this.#armedAt = this.#since = 0;
 		this.#rescan();
+	}
+
+	/** The recording is continued: only what comes now may move or stop it. */
+	arm() {
+		this.#rearm();
+		this.#since = this.#recording.length;
+		this.#shown = null;
 	}
 
 	/** Where a trigger point is shown, as a fraction of the window. */
@@ -244,7 +252,7 @@ export class TriggerBar {
 			return start(hit);
 		}
 		const latest = this.#scanner.points.at(-1);
-		if (latest === undefined) return undefined;
+		if (latest === undefined || latest < this.#since) return undefined;
 		const now = performance.now();
 		if (this.#shown === null || (latest >= this.#shown.point + (1 - this.#place) * span && now - this.#shown.at >= FOLLOW_INTERVAL_MS)) {
 			this.#shown = { point: latest, at: now };

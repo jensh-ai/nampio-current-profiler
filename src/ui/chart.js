@@ -414,8 +414,9 @@ export class Chart extends Emitter {
 	 * Overlays of the measurement panels:
 	 *   { type: 'line', points: [{ index, value }] }
 	 *   { type: 'level', value, label, letter, onDrag(value) }  the last two are optional
-	 *   { type: 'delta', places: [{ from, to, low, high }], lines }  an arrow between two
-	 *     levels with text, at the place that is widest on the screen
+	 *   { type: 'delta', places: [{ from, to, low, high }], lines, time }  an arrow between
+	 *     two levels with text, at the place that is widest on the screen; with
+	 *     `time` also one for its length
 	 *   { type: 'areas', areas: [{ from, to, baseFrom, baseTo, levelFrom, levelTo }] }
 	 *   { type: 'spans', spans: [{ from, to, group }] }
 	 */
@@ -608,8 +609,9 @@ export class Chart extends Emitter {
 		ctx.restore();
 	}
 
-	#drawDelta(ctx, plot, { places, lines }) {
+	#drawDelta(ctx, plot, { places, lines, time }) {
 		const right = plot.left + plot.width;
+		const bottom = plot.top + plot.height;
 		let best = null;
 		for (const place of places) {
 			if (place.to < this.view.from || place.from > this.view.to) continue;
@@ -619,45 +621,51 @@ export class Chart extends Emitter {
 		}
 		if (!best) return;
 		const { x0, x1, place } = best;
-		const font = '600 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
-		ctx.save();
-		ctx.font = font;
-		const width = Math.max(...lines.map((t) => ctx.measureText(t).width)) + 12;
-		ctx.restore();
-		// Within the pulse if the text has room there, otherwise beside it
-		const needed = width + 9;
-		const x = Math.round(x1 - x0 >= needed + 16 ? (x0 + x1 - needed) / 2 : x1 + 14 < right ? x1 + 14 : x0 - 14) + 0.5;
 		const low = this.#toY(place.low);
 		const high = this.#toY(place.high);
+		const color = ctx.fillStyle;
+		ctx.save();
 		ctx.setLineDash([]);
 		ctx.lineWidth = 1.5;
-		if (x < x0 || x > x1) for (const y of [low, high]) line(ctx, x < x0 ? x - 5 : x1, y, x < x0 ? x0 : x + 5, y);
-		line(ctx, x, low, x, high);
-		const head = Math.min(6, Math.abs(low - high) / 3);
-		for (const [y, d] of [[Math.min(low, high), head], [Math.max(low, high), -head]]) {
-			ctx.beginPath();
-			ctx.moveTo(x, y);
-			ctx.lineTo(x - 4, y + d);
-			ctx.lineTo(x + 4, y + d);
-			ctx.fill();
-		}
+		ctx.font = '600 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+		const measure = (list) => ({ width: Math.max(...list.map((t) => ctx.measureText(t).width)) + 12, height: list.length * 16 + 6 });
+		const label = (list, { left, top, width, height }) => {
+			ctx.fillStyle = this.#colors.screen;
+			ctx.globalAlpha = 0.85;
+			ctx.fillRect(left, top, width, height);
+			ctx.globalAlpha = 1;
+			ctx.fillStyle = color;
+			ctx.textAlign = 'left';
+			ctx.textBaseline = 'middle';
+			list.forEach((t, i) => ctx.fillText(t, left + 6, top + 11.5 + i * 16));
+		};
 
-		ctx.save();
-		ctx.font = font;
-		const height = lines.length * 16 + 6;
-		const left = x + 9 + width < right ? x + 9 : x - 9 - width;
+		// Height: within the pulse if the text has room there, otherwise beside it
+		const box = measure(lines);
+		const needed = box.width + 9;
+		const x = Math.round(x1 - x0 >= needed + 16 ? (x0 + x1 - needed) / 2 : x1 + 14 < right ? x1 + 14 : x0 - 14) + 0.5;
+		if (x < x0 || x > x1) for (const y of [low, high]) line(ctx, x < x0 ? x - 5 : x1, y, x < x0 ? x0 : x + 5, y);
+		arrow(ctx, x, low, x, high);
+		box.left = x + needed < right ? x + 9 : x - needed;
 		// Half of the arrow may be cut off by a zoomed axis.
-		const limit = (y) => Math.min(plot.top + plot.height, Math.max(plot.top, y));
-		const top = Math.min(plot.top + plot.height - height - 2, Math.max(plot.top + 2, (limit(low) + limit(high)) / 2 - height / 2));
-		const color = ctx.fillStyle;
-		ctx.fillStyle = this.#colors.screen;
-		ctx.globalAlpha = 0.85;
-		ctx.fillRect(left, top, width, height);
-		ctx.globalAlpha = 1;
-		ctx.fillStyle = color;
-		ctx.textAlign = 'left';
-		ctx.textBaseline = 'middle';
-		lines.forEach((t, i) => ctx.fillText(t, left + 6, top + 11.5 + i * 16));
+		const limit = (y) => Math.min(bottom, Math.max(plot.top, y));
+		box.top = Math.min(bottom - box.height - 2, Math.max(plot.top + 2, (limit(low) + limit(high)) / 2 - box.height / 2));
+
+		// Length: outside of the pulse, beyond its level
+		if (time) {
+			const text = [duration((place.to - place.from) / this.recording.sampleRate)];
+			const size = measure(text);
+			const out = high < low ? -1 : 1;
+			// Keep clear of the trace, and stay on the screen
+			const y = Math.min(bottom - size.height - 10, Math.max(plot.top + size.height + 10, high + out * 14));
+			arrow(ctx, x0, y, x1, y);
+			const left = Math.min(right - size.width - 2, Math.max(plot.left + 2, (x0 + x1 - size.width) / 2));
+			let top = out < 0 ? y - size.height - 5 : y + 5;
+			const meets = left < box.left + box.width && left + size.width > box.left && top < box.top + box.height && top + size.height > box.top;
+			if (meets) top = out < 0 ? Math.max(plot.top, box.top - size.height - 2) : Math.min(bottom - size.height, box.top + box.height + 2);
+			label(text, { ...size, left, top });
+		}
+		label(lines, box);
 		ctx.restore();
 	}
 
@@ -1102,6 +1110,22 @@ export function logValue(fraction, axis, height) {
 	const strip = reachesFloor(axis) ? FLOOR_STRIP / height : 0;
 	const f = Math.max(0, (fraction - strip) / (1 - strip));
 	return axis.min * (axis.max / axis.min) ** f;
+}
+
+/** Horizontal or vertical line with a head at both ends. */
+function arrow(ctx, x0, y0, x1, y1) {
+	line(ctx, x0, y0, x1, y1);
+	const length = Math.hypot(x1 - x0, y1 - y0);
+	if (length < 3) return;
+	const head = Math.min(6, length / 3);
+	const [dx, dy] = [(x1 - x0) / length, (y1 - y0) / length];
+	for (const [x, y, d] of [[x0, y0, head], [x1, y1, -head]]) {
+		ctx.beginPath();
+		ctx.moveTo(x, y);
+		ctx.lineTo(x + dx * d - dy * 4, y + dy * d + dx * 4);
+		ctx.lineTo(x + dx * d + dy * 4, y + dy * d - dx * 4);
+		ctx.fill();
+	}
 }
 
 function line(ctx, x0, y0, x1, y1) {
