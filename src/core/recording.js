@@ -83,7 +83,7 @@ function addBlock(acc, level, b) {
  * Metadata: { sampleRate, startTime (ms epoch), voltage (V), mode, device, notes }
  * `voltage` is the one at the start.
  * Events: [{ index, type, label, volt? }], e.g. markers and changes of the
- * supply; `volt` is the voltage from there on, if it has changed.
+ * supply; `volt` is the voltage from there on, 0 if the output is off.
  */
 export class Recording extends Emitter {
 	constructor(meta = {}) {
@@ -166,6 +166,7 @@ export class Recording extends Emitter {
 	/**
 	 * Energy in joule, with the voltage that was set at each time. `value` is null
 	 * if a part of the voltage is unknown; the result is null if all of it is.
+	 * `min` and `max` are the voltages while the output was on, 0 if it never was.
 	 * `charge(from, to)` replaces the charge of a part, e.g. to subtract a base load.
 	 */
 	energy(from, to, charge = (a, b) => this.stats(a, b)?.charge) {
@@ -177,7 +178,8 @@ export class Recording extends Emitter {
 			const coulomb = charge(part.from, part.to);
 			if (Number.isFinite(coulomb)) value += coulomb * part.volt; // else: all samples are lost
 		}
-		return { value: known.length === parts.length ? value : null, min: Math.min(...known), max: Math.max(...known) };
+		const on = known.filter((volt) => volt > 0);
+		return { value: known.length === parts.length ? value : null, min: on.length ? Math.min(...on) : 0, max: Math.max(...known) };
 	}
 
 	at(index) {

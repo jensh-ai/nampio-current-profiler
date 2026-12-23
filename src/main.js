@@ -146,10 +146,11 @@ async function command(action) {
 	renderDevice();
 }
 
-/** What the target gets, for the marks in the chart: a voltage, or that it is off. */
-function supplyLabel() {
+/** Mark in the recording what the target gets from here on. Off counts as 0 V. */
+function markSupply(type, prefix = '') {
 	const { power, voltage } = device.state;
-	return power ? `${voltage.toFixed(2)} V` : power === false ? 'output off' : 'output unknown';
+	const text = power ? `${voltage.toFixed(2)} V` : power === false ? 'output off' : `output unknown, ${voltage.toFixed(2)} V`;
+	recording.addEvent(type, prefix + text).volt = power === false ? 0 : voltage;
 }
 
 async function setVoltage(value) {
@@ -167,16 +168,14 @@ async function setVoltage(value) {
 	settings.set('voltage', volt);
 	await command((d) => d.setVoltage(volt));
 	// If the command has failed, the instrument still has the old voltage.
-	if (measuring && device?.state.voltage === volt && recording.lastVoltage !== volt) {
-		const label = supplyLabel();
-		recording.addEvent('voltage', device.state.power ? label : `${label}, ${volt.toFixed(2)} V`).volt = volt;
-	}
+	// While the output is off, the target does not notice a new voltage.
+	if (measuring && device?.state.voltage === volt && device.state.power !== false && recording.lastVoltage !== volt) markSupply('voltage');
 	renderDevice();
 }
 
 async function setOutput(on) {
 	await command((d) => d.setPower(on));
-	if (measuring && device?.state.power === on) recording.addEvent('output', supplyLabel());
+	if (measuring && device?.state.power === on) markSupply('output');
 }
 
 async function setMode(mode) {
@@ -236,14 +235,13 @@ async function askForRecording() {
 
 /** Continue the present recording with its own sample rate. */
 function appendToRecording() {
-	const { voltage, mode } = device.state;
+	const { mode } = device.state;
 	const { meta } = recording;
 	decimator = new Decimator(Math.round(device.capabilities.sampleRate / recording.sampleRate));
 	const changes = [];
 	if (meta.mode && meta.mode !== mode) changes.push(mode);
-	changes.push(supplyLabel());
 	meta.mode = mode;
-	recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' ')).volt = voltage;
+	markSupply('append', `${['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' ')} `);
 	saved = false;
 	store.resume(recording);
 	trigger.arm();
@@ -284,7 +282,7 @@ function newRecording() {
 		device: { name: device.info.name, simulated: device.info.simulated, firmware: device.info.firmware?.version ?? null },
 		calibration: device.info.calibration ?? null,
 	});
-	recording.addEvent('output', supplyLabel()); // at the start
+	markSupply('output'); // at the start
 	saved = false;
 	store.attach(recording);
 	chart.setRecording(recording, settings.get('span') * recording.sampleRate);

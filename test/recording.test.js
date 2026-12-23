@@ -98,6 +98,12 @@ test('energy counts every part with its own voltage', () => {
 	near(r.energy(10000, 1e9).value, 0.18);
 	assert.deepEqual(r.voltages(10000, 20000), [{ from: 10000, to: 20000, volt: 1.8 }]);
 	assert.equal(r.lastVoltage, 1.8);
+	// Off counts as 0 V, but not as one of the voltages
+	r.addEvent('output', 'output off').volt = 0;
+	add(5000, 1e-6);
+	near(r.energy(0, 25000).value, 0.48);
+	assert.equal(r.energy(0, 25000).min, 1.8);
+	assert.deepEqual(r.energy(21000, 22000), { value: 0, min: 0, max: 0 });
 });
 
 test('energy of old recordings: the first voltage is unknown', () => {

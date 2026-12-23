@@ -482,7 +482,7 @@ const steps = {
 		await context.close();
 	},
 
-	async 'marks of the supply: at the start, off, changed while off, on again'() {
+	async 'marks of the supply: at the start, off, on again with another voltage'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');
 		await page.waitForTimeout(800);
@@ -500,7 +500,7 @@ const steps = {
 			const { RecordingStore } = await import('/src/core/storage.js');
 			return (await new RecordingStore().restore()).events;
 		});
-		assert.deepEqual(events.map((e) => e.label), ['3.00 V', 'output off', 'output off, 3.10 V', '3.10 V']);
+		assert.deepEqual(events.map((e) => e.label), ['3.00 V', 'output off', '3.10 V']);
 		assert.equal(events[0].index, 0);
 		await context.close();
 	},

@@ -40,7 +40,7 @@ export function energyTile(label, energy) {
 	const mixed = min !== max;
 	const node = tile(label, siParts(value, 'J'), { title: value === null
 		? 'The voltage at the beginning of this range is not known'
-		: mixed ? `Calculated part by part, with voltages from ${min.toFixed(2)} to ${max.toFixed(2)} V` : `At ${min.toFixed(2)} V` });
+		: mixed ? `Calculated part by part, with voltages from ${min.toFixed(2)} to ${max.toFixed(2)} V` : max === 0 ? 'The output was off' : `At ${min.toFixed(2)} V` });
 	if (mixed && value !== null) node.append(el('span', { class: 'tile-extra' }, `${min.toFixed(2)}–${max.toFixed(2)} V`));
 	return node;
 }

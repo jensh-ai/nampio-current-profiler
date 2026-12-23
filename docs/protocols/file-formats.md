@@ -32,7 +32,8 @@ A ZIP archive (deflate) with three files:
 `output` and `append` (a later measurement starts here). An `output`
 event has the voltage as label, or that the output is off; the first is at 0.
 `meta.voltage` is the
-voltage at the start; an event with a number in `volt` changes it from there on.
+voltage at the start; an event with a number in `volt` changes it from there on, 0 while the output is
+off.
 The first versions wrote no `volt`, and the last voltage to `meta.voltage`. Readers must ignore fields they do not know. `formatVersion`
 changes only if old readers would misinterpret the file.
 
