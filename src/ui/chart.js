@@ -13,7 +13,8 @@ const TOP = 16;
 const BOTTOM = 24;
 const LANE = 15;
 const MIN_SPAN = 20; // samples
-const LOG_FLOOR = 1e-7; // ampere, lower end of the logarithmic axis
+export const LOG_FLOOR = 1e-7; // ampere, lower end of the logarithmic axis
+export const FLOOR_STRIP = 18; // height of the strip for everything at or below it
 const LONG_PRESS_MS = 380;
 const WHEEL_STEP = 1.25;
 
@@ -55,7 +56,7 @@ export class Chart extends Emitter {
 
 	readColors() {
 		const style = getComputedStyle(this.#canvas);
-		for (const name of ['trace', 'grid', 'axis', 'text', 'select', 'logic', 'overlay', 'event', 'screen', 'lost', 'trigger']) {
+		for (const name of ['trace', 'grid', 'axis', 'text', 'select', 'logic', 'overlay', 'event', 'screen', 'lost', 'trigger', 'floor']) {
 			this.#colors[name] = style.getPropertyValue(`--${name}`).trim();
 		}
 		this.redraw();
@@ -191,7 +192,7 @@ export class Chart extends Emitter {
 		const { top, height } = this.#plot;
 		const { min, max } = this.#y;
 		const f = this.yScale === 'log'
-			? (Math.log10(Math.max(value, LOG_FLOOR)) - Math.log10(min)) / (Math.log10(max) - Math.log10(min))
+			? logFraction(value, this.#y, height)
 			: (value - min) / (max - min);
 		return top + height * (1 - f);
 	}
@@ -200,7 +201,7 @@ export class Chart extends Emitter {
 		const { top, height } = this.#plot;
 		const { min, max } = this.#y;
 		const f = Math.min(1, Math.max(0, 1 - (y - top) / height));
-		return this.yScale === 'log' ? 10 ** (Math.log10(min) + f * (Math.log10(max) - Math.log10(min))) : min + f * (max - min);
+		return this.yScale === 'log' ? logValue(f, this.#y, height) : min + f * (max - min);
 	}
 
 	// ---- drawing --------------------------------------------------------
@@ -271,7 +272,22 @@ export class Chart extends Emitter {
 		ctx.lineWidth = 1;
 		ctx.textBaseline = 'middle';
 		ctx.textAlign = 'right';
+		const floor = this.yScale === 'log' && reachesFloor(this.#y);
+		if (floor) {
+			const y = Math.round(this.#toY(LOG_FLOOR));
+			ctx.fillStyle = c.floor;
+			ctx.fillRect(plot.left, plot.top + plot.height - FLOOR_STRIP, plot.width, FLOOR_STRIP);
+			ctx.fillStyle = c.text;
+			ctx.fillText('≤100 nA', plot.left - 6, y);
+		}
 		for (const value of this.#yTicks()) {
+			if (floor && value < LOG_FLOOR * 1.001) {
+				// The strip has its own label; only draw its upper border.
+				ctx.strokeStyle = c.axis;
+				const y = plot.top + plot.height - FLOOR_STRIP + 0.5;
+				line(ctx, plot.left, y, plot.left + plot.width, y);
+				continue;
+			}
 			const y = Math.round(this.#toY(value)) + 0.5;
 			ctx.strokeStyle = c.grid;
 			line(ctx, plot.left, y, plot.left + plot.width, y);
@@ -764,8 +780,9 @@ export class Chart extends Emitter {
 		const f = Math.min(1, Math.max(0, 1 - (y - top) / height));
 		const { min, max } = this.#y;
 		if (this.yScale === 'log') {
-			const a = Math.log10(min), b = Math.log10(max), at = a + f * (b - a);
-			this.yLock = { min: 10 ** Math.max(-9, at - (at - a) * factor), max: 10 ** Math.min(1, at + (b - at) * factor) };
+			const a = Math.log10(min), b = Math.log10(max), at = Math.log10(logValue(f, this.#y, height));
+			const from = Math.max(Math.log10(LOG_FLOOR), at - (at - a) * factor);
+			this.yLock = { min: 10 ** from, max: 10 ** Math.min(1, Math.max(from + 0.1, at + (b - at) * factor)) };
 		} else {
 			const at = min + f * (max - min);
 			this.yLock = { min: Math.max(Math.min(0, min), at - (at - min) * factor), max: Math.min(5, at + (max - at) * factor) };
@@ -773,6 +790,30 @@ export class Chart extends Emitter {
 		this.emit('ylock', true);
 		this.redraw();
 	}
+}
+
+// ---- logarithmic axis -------------------------------------------------
+//
+// A logarithm has no place for zero and negative readings, which are normal
+// near zero because of noise and offset. They must not look like a value on
+// the axis, so an axis that ends at LOG_FLOOR has a separate strip below it
+// where everything at or below the floor is drawn at one height.
+
+const reachesFloor = (axis) => axis.min <= LOG_FLOOR * 1.001;
+
+/** Height of a value as a fraction of the plot, 0 at the bottom. */
+export function logFraction(value, axis, height) {
+	const strip = reachesFloor(axis) ? FLOOR_STRIP / height : 0;
+	if (strip && !(value > LOG_FLOOR)) return strip / 2;
+	const f = Math.log10(Math.max(value, LOG_FLOOR) / axis.min) / Math.log10(axis.max / axis.min);
+	return strip + f * (1 - strip);
+}
+
+/** Inverse of logFraction; the strip counts as the floor. */
+export function logValue(fraction, axis, height) {
+	const strip = reachesFloor(axis) ? FLOOR_STRIP / height : 0;
+	const f = Math.max(0, (fraction - strip) / (1 - strip));
+	return axis.min * (axis.max / axis.min) ** f;
 }
 
 function line(ctx, x0, y0, x1, y1) {

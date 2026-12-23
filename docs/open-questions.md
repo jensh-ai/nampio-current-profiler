@@ -25,6 +25,8 @@ each can be changed.
 - Disconnecting keeps the state of the output.
 - The voltage limit is 3.3 V and can be raised in *Setup*.
 - Readings below 0.2 µA are kept, not set to zero.
+- On the logarithmic axis, everything at or below 100 nA, including zero and
+  negative readings, is drawn in a separate strip. The numbers are not changed.
 - There is a trigger with keys to jump between trigger points.
 
 ## Behaviour

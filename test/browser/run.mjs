@@ -326,6 +326,28 @@ const steps = {
 		}
 	},
 
+	async 'logarithmic axis: zero gets its own strip'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(2000);
+		await page.click('#output'); // the simulated target now draws nothing
+		await page.waitForTimeout(2000);
+		await page.click('#run');
+		await page.click('#fit');
+		await page.click('#ylog');
+		await page.waitForTimeout(400);
+		await page.screenshot({ path: `${OUT}log-zero.png` });
+		// Zooming the axis out must not open space below the floor
+		const box = await page.locator('#chart').boundingBox();
+		await page.mouse.move(box.x + 400, box.y + 150);
+		await page.keyboard.down('Alt');
+		for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 120);
+		await page.keyboard.up('Alt');
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: `${OUT}log-zoomed.png` });
+		await context.close();
+	},
+
 	async 'published site: works offline, updates only on request'() {
 		const build = (id) => execFileSync(process.execPath, ['scripts/build-site.mjs', id]);
 		build('one');
