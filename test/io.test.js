@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateRawSync } from 'node:zlib';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CHUNK_SIZE, Recording } from '../src/core/recording.js';
@@ -10,6 +11,7 @@ import { duration, si } from '../src/core/format.js';
 import { exportCsv } from '../src/io/csv.js';
 import { exportNampio, importNampio } from '../src/io/nampio.js';
 import { exportPpk2, fromBitPairs, importPpk2, toBitPairs } from '../src/io/ppk2file.js';
+import { importPpk } from '../src/io/ppkfile.js';
 import { crc32, readZip } from '../src/io/zip.js';
 
 function sample(n) {
@@ -99,4 +101,34 @@ test('formatting', () => {
 	assert.equal(si(-3e-3, 'A'), '-3.000 mA');
 	assert.equal(duration(75), '1:15 min');
 	assert.equal(duration(3725), '1:02:05 h');
+});
+
+// A .ppk file with a ring buffer of `size` places, `total` samples were recorded
+function oldFile({ size, total, logic = true }) {
+	const int = (name, value) => { const b = Buffer.alloc(name.length + 6); b[0] = 0x10; b.write(name, 1); b.writeInt32LE(value, name.length + 2); return b; };
+	const doc = (...fields) => { const body = Buffer.concat([...fields, Buffer.alloc(1)]); const n = Buffer.alloc(4); n.writeInt32LE(body.length + 4); return Buffer.concat([n, body]); };
+	const options = doc(int('samplingTime', 100), int('samplesPerSecond', 10000), int('index', total % size), int('timestamp', total * 100));
+	const header = doc(Buffer.from('\x03options\0'), options, Buffer.from('\x0anothing\0'), int('version', 1));
+	const data = new Float32Array(size).fill(NaN);
+	const bits = new Uint16Array(size);
+	for (let i = 0; i < total; i++) { data[i % size] = i; bits[i % size] = toBitPairs(i & 0xff); }
+	const part = (a) => { const n = Buffer.alloc(4); n.writeUInt32LE(a.byteLength); return [n, Buffer.from(a.buffer)]; };
+	return new Blob([deflateRawSync(Buffer.concat([header, ...part(data), ...(logic ? part(bits) : [])]))]);
+}
+
+test('old .ppk files: partly used, full and overwritten buffer, no logic', async () => {
+	for (const [size, total, first] of [[600000, 300001, 0], [300000, 300000, 0], [300000, 700000, 400000]]) {
+		const r = await importPpk(oldFile({ size, total }));
+		assert.equal(r.sampleRate, 10000);
+		assert.equal(r.length, total - first);
+		for (const i of [0, 1, 262143, 262144, r.length - 1]) {
+			assert.ok(Math.abs(r.at(i) / 1e-6 - (first + i)) < 0.1, `${size} ${total} ${i}: ${r.at(i)}`);
+			assert.equal(r.logicAt(i), (first + i) & 0xff);
+		}
+		assert.equal(r.stats(0, r.length).lost, 0);
+	}
+	const plain = await importPpk(oldFile({ size: 1000, total: 500, logic: false }));
+	assert.equal(plain.length, 500);
+	assert.equal(plain.logicAt(3), 0);
+	await assert.rejects(importPpk(new Blob(['PuTTY-User-Key-File-2: ssh-rsa'])), /not a recording/);
 });

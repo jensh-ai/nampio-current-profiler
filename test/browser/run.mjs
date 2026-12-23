@@ -477,7 +477,31 @@ const steps = {
 		});
 		assert.equal(events.length, 2);
 		assert.ok(Math.abs(events[0][0] - first * 1e5) < 100); // the display is rounded
+		assert.match(events[0][1], /3\.00 V$/);
 		assert.match(events[1][1], /^appended \d\d:\d\d:\d\d \d\.\d\d V$/);
+		await context.close();
+	},
+
+	async 'marks of the supply: at the start, off, changed while off, on again'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(800);
+		await page.click('#output');
+		await page.waitForTimeout(600);
+		await page.click('#voltUp');
+		await page.waitForTimeout(600);
+		await page.click('#output');
+		await page.waitForTimeout(600);
+		await page.click('#run');
+		await page.click('#fit');
+		await page.waitForTimeout(600);
+		await page.screenshot({ path: `${OUT}supply.png` });
+		const events = await page.evaluate(async () => {
+			const { RecordingStore } = await import('/src/core/storage.js');
+			return (await new RecordingStore().restore()).events;
+		});
+		assert.deepEqual(events.map((e) => e.label), ['3.00 V', 'output off', 'output off, 3.10 V', '3.10 V']);
+		assert.equal(events[0].index, 0);
 		await context.close();
 	},
 

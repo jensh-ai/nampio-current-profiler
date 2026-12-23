@@ -35,7 +35,8 @@ asking.
   of the whole recording, logarithmic axis, markers, full screen
 - The current recording is kept in the browser and survives a reload; a new
   measurement replaces it or is appended to it
-- Opens and saves its own files and the `.ppk2` files of Nordic's app; CSV and
+- Opens and saves its own files and the `.ppk2` files of Nordic's app, and opens
+  the `.ppk` files of its older versions; CSV and
   PNG export
 - Shows the firmware version and the calibration values, with backup.
   It never changes the firmware.
@@ -88,7 +89,7 @@ npm test
 | [docs/adding-a-device.md](docs/adding-a-device.md) | Supporting another instrument |
 | [docs/adding-a-measurement.md](docs/adding-a-measurement.md) | Writing a measurement panel |
 | [docs/protocols/ppk2-serial.md](docs/protocols/ppk2-serial.md) | The serial protocol of the PPK2 |
-| [docs/protocols/file-formats.md](docs/protocols/file-formats.md) | `.nampio` and `.ppk2` files |
+| [docs/protocols/file-formats.md](docs/protocols/file-formats.md) | `.nampio`, `.ppk2` and `.ppk` files |
 | [CLAUDE.md](CLAUDE.md) | Working agreements, for people and for AI assistants |
 
 Contributions are welcome.

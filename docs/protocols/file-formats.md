@@ -29,7 +29,9 @@ A ZIP archive (deflate) with three files:
 ```
 
 `startTime` is in milliseconds since 1970. Event types are `marker`, `voltage`,
-`output` and `append` (a later measurement starts here). `meta.voltage` is the
+`output` and `append` (a later measurement starts here). An `output`
+event has the voltage as label, or that the output is off; the first is at 0.
+`meta.voltage` is the
 voltage at the start; an event with a number in `volt` changes it from there on.
 The first versions wrote no `volt`, and the last voltage to `meta.voltage`. Readers must ignore fields they do not know. `formatVersion`
 changes only if old readers would misinterpret the file.
@@ -67,4 +69,28 @@ high, `11` both within the averaging time of this sample.
 Files written by Nampio have not been opened in Nordic's app yet:
 **unverified**.
 
-The older `.ppk` files are not supported.
+## `.ppk`
+
+Written by older versions of the app, before version 4. Nampio only reads it.
+The facts come from one file (2022, 100 kS/s, `version` 1). The whole file is one
+raw deflate stream (RFC 1951) without a header:
+
+| Part | Content |
+| --- | --- |
+| BSON document | state of the app, see below |
+| uint32, then as many bytes | float32 in **microampere** for each place in the buffer |
+| uint32, then as many bytes | uint16 for each place, two bits per channel as in `.ppk2` |
+
+Everything is little-endian. The app saved its complete ring buffer, no matter
+how much was used; a file of 3 MB can unpack to 750 MB. Unused places are `NaN`
+with the bits 0. In the document, `options` has what is needed:
+
+| Field | Meaning |
+| --- | --- |
+| `samplesPerSecond`, `samplingTime` | rate, and its inverse in microseconds |
+| `index` | place for the next sample; before it lies the newest one |
+| `timestamp` | duration in microseconds, also of samples already overwritten |
+
+If `timestamp` is as long as the buffer or longer, the oldest sample is at `index`:
+**unverified**, as are files of the first PPK. There is no start time and no
+voltage.

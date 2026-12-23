@@ -146,6 +146,12 @@ async function command(action) {
 	renderDevice();
 }
 
+/** What the target gets, for the marks in the chart: a voltage, or that it is off. */
+function supplyLabel() {
+	const { power, voltage } = device.state;
+	return power ? `${voltage.toFixed(2)} V` : power === false ? 'output off' : 'output unknown';
+}
+
 async function setVoltage(value) {
 	const range = device?.capabilities.voltage ?? { min: 0.8, max: 5 };
 	const limit = Math.min(range.max, settings.get('voltageLimit'));
@@ -162,14 +168,15 @@ async function setVoltage(value) {
 	await command((d) => d.setVoltage(volt));
 	// If the command has failed, the instrument still has the old voltage.
 	if (measuring && device?.state.voltage === volt && recording.lastVoltage !== volt) {
-		recording.addEvent('voltage', `${volt.toFixed(2)} V`).volt = volt;
+		const label = supplyLabel();
+		recording.addEvent('voltage', device.state.power ? label : `${label}, ${volt.toFixed(2)} V`).volt = volt;
 	}
 	renderDevice();
 }
 
 async function setOutput(on) {
 	await command((d) => d.setPower(on));
-	if (measuring) recording.addEvent('output', on ? 'output on' : 'output off');
+	if (measuring && device?.state.power === on) recording.addEvent('output', supplyLabel());
 }
 
 async function setMode(mode) {
@@ -234,11 +241,9 @@ function appendToRecording() {
 	decimator = new Decimator(Math.round(device.capabilities.sampleRate / recording.sampleRate));
 	const changes = [];
 	if (meta.mode && meta.mode !== mode) changes.push(mode);
-	const changed = recording.lastVoltage !== voltage;
-	if (changed) changes.push(`${voltage.toFixed(2)} V`);
+	changes.push(supplyLabel());
 	meta.mode = mode;
-	const event = recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' '));
-	if (changed) event.volt = voltage;
+	recording.addEvent('append', ['appended', new Date().toLocaleTimeString('en-GB'), ...changes].join(' ')).volt = voltage;
 	saved = false;
 	store.resume(recording);
 	trigger.arm();
@@ -279,6 +284,7 @@ function newRecording() {
 		device: { name: device.info.name, simulated: device.info.simulated, firmware: device.info.firmware?.version ?? null },
 		calibration: device.info.calibration ?? null,
 	});
+	recording.addEvent('output', supplyLabel()); // at the start
 	saved = false;
 	store.attach(recording);
 	chart.setRecording(recording, settings.get('span') * recording.sampleRate);
@@ -620,7 +626,7 @@ function fileMenu() {
 	const visible = none ? null : { from: Math.max(0, Math.floor(chart.view.from)), to: Math.min(recording.length, Math.ceil(chart.view.to)) };
 	const size = (range) => (range ? `about ${bytes(estimateCsvSize(range.to - range.from))}` : undefined);
 	return [
-		menuItem('Open …', () => { $('#filePicker').accept = IMPORT_ACCEPT; $('#filePicker').click(); }, { hint: '.nampio or .ppk2, or drop a file here', disabled: busy }),
+		menuItem('Open …', () => { $('#filePicker').accept = IMPORT_ACCEPT; $('#filePicker').click(); }, { hint: '.nampio, .ppk2 or .ppk, or drop a file here', disabled: busy }),
 		menuTitle('Save'),
 		menuItem('Recording', saveNative, { hint: '.nampio, everything included', disabled: none || busy }),
 		menuItem('For Nordic Power Profiler', () => exporting(async () => { download(await exportPpk2(recording), fileName(recording, 'ppk2')); saved = true; }), { hint: '.ppk2', disabled: none || busy }),

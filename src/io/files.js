@@ -1,18 +1,21 @@
 // Choosing the right reader for a file, and handing files to the browser.
 import { exportNampio, importNampio } from './nampio.js';
 import { exportPpk2, importPpk2 } from './ppk2file.js';
+import { importPpk } from './ppkfile.js';
 
-export const IMPORT_ACCEPT = '.nampio,.ppk2';
+export const IMPORT_ACCEPT = '.nampio,.ppk2,.ppk';
 
 export async function importFile(file) {
 	if (/\.ppk2$/i.test(file.name)) return importPpk2(file);
+	if (/\.ppk$/i.test(file.name)) return importPpk(file);
 	if (/\.nampio$/i.test(file.name)) return importNampio(file);
 	// Phones and mail programs like to rename files, so look at the content.
-	try {
-		return await importNampio(file);
-	} catch {
-		return importPpk2(file);
+	for (const read of [importNampio, importPpk2, importPpk]) {
+		try {
+			return await read(file);
+		} catch { /* try the next one */ }
 	}
+	throw new Error('The type of this file is not known.');
 }
 
 export { exportNampio, exportPpk2 };
