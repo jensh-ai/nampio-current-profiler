@@ -42,6 +42,8 @@ export class Settings extends Emitter {
 		super();
 		this.#storage = storage;
 		this.#changed = this.#read();
+		/** Nothing was stored yet: the app runs for the first time in this browser. */
+		this.firstUse = Object.keys(this.#changed).length === 0;
 		this.#values = { ...DEFAULTS, ...this.#changed };
 	}
 

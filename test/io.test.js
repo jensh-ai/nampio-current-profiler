@@ -84,6 +84,8 @@ test('csv', async () => {
 test('settings survive damaged storage and reject wrong types', () => {
 	const store = (text) => ({ getItem: () => text, setItem() { throw new Error('full'); } });
 	assert.equal(new Settings(store('{broken')).get('voltage'), DEFAULTS.voltage);
+	assert.equal(new Settings(store(null)).firstUse, true);
+	assert.equal(new Settings(store('{"voltage":1.8}')).firstUse, false);
 	const s = new Settings(store('{"voltage":"9","mode":"ampere","evil":1,"panels":{}}'));
 	assert.equal(s.get('voltage'), DEFAULTS.voltage);
 	assert.equal(s.get('mode'), 'ampere');

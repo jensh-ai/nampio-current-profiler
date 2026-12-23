@@ -60,12 +60,14 @@ await new Promise((resolve) => server.stdout.once('data', resolve));
 const browser = await chromium.launch({ executablePath: process.env.CHROME });
 const problems = [];
 
-async function open(options = {}, { hardware = false } = {}) {
+async function open(options = {}, { hardware = false, firstUse = false } = {}) {
 	const context = await browser.newContext({ viewport: { width: 1360, height: 820 }, acceptDownloads: true, ...options });
 	const page = await context.newPage();
 	page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
 	page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
 	if (hardware) await page.addInitScript(emulateHardware);
+	// Most tests open the panels they need
+	if (!firstUse) await page.addInitScript(() => { localStorage['nampio.settings.v2'] ??= '{"panels":[]}'; });
 	await page.goto(URL_);
 	return { context, page };
 }
@@ -423,6 +425,24 @@ const steps = {
 		assert.equal(await page.locator('#readSelection.active').count(), 0);
 		assert.equal(await text(page, '#runLabel'), 'Stop');
 		await context.close();
+	},
+
+	async 'first use: panels are open, closed ones stay closed'() {
+		for (const [name, viewport] of [['desktop', { width: 1360, height: 820 }], ['tablet', { width: 820, height: 1180 }], ['phone', { width: 390, height: 844 }]]) {
+			const { context, page } = await open({ viewport }, { firstUse: true });
+			const titles = () => page.locator('.panel h3').allInnerTexts();
+			await page.waitForTimeout(300);
+			assert.deepEqual(await titles(), ['DC meter', 'Above or below base load', 'Histogram']);
+			await page.screenshot({ path: `${OUT}first-${name}-empty.png` });
+			await page.click('#emptyDemo');
+			await page.waitForTimeout(3000);
+			await page.screenshot({ path: `${OUT}first-${name}.png` });
+			await page.click('[aria-label="Close DC meter"]');
+			await page.reload();
+			await page.waitForTimeout(500);
+			assert.deepEqual(await titles(), ['Above or below base load', 'Histogram']);
+			await context.close();
+		}
 	},
 
 	async 'append: continues the recording, also after a reload'() {

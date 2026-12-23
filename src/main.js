@@ -830,7 +830,9 @@ async function main() {
 	wire();
 	renderSpans();
 	renderAll();
-	for (const id of settings.get('panels')) togglePanel(id, true);
+	// A new user sees what the app can do; what is closed stays closed.
+	const open = settings.firstUse ? MEASUREMENTS.filter((m) => m.initial).map((m) => m.id) : settings.get('panels');
+	for (const id of open) togglePanel(id, true);
 	try {
 		const previous = await store.restore();
 		if (previous && !recording) {

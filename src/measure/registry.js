@@ -7,6 +7,7 @@
 //     body         DOM node shown in the panel
 //     update(ctx)  called when the range or the data changed, returns overlays
 //   }
+//   initial      optional: true if the panel is open on the first visit
 //   large        optional: true if the panel can be enlarged
 //   live         optional: true if the panel shows the running signal instead of
 //                the recording. The instrument then measures as long as the
@@ -290,8 +291,8 @@ function meterPanel() {
 }
 
 export const MEASUREMENTS = [
-	{ id: 'meter', title: 'DC meter', hint: 'Present current and how much it varies, also without a recording', live: true, create: meterPanel },
-	{ id: 'baseload', title: 'Above or below base load', hint: 'Charge of a peak or a dip, height of a step', create: baseLoadPanel },
+	{ id: 'meter', title: 'DC meter', hint: 'Present current and how much it varies, also without a recording', live: true, initial: true, create: meterPanel },
+	{ id: 'baseload', title: 'Above or below base load', hint: 'Charge of a peak or a dip, height of a step', initial: true, create: baseLoadPanel },
 	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
-	{ id: 'histogram', title: 'Histogram', hint: 'How long each current flows', large: true, create: histogramPanel },
+	{ id: 'histogram', title: 'Histogram', hint: 'How long each current flows', large: true, initial: true, create: histogramPanel },
 ];
