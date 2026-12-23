@@ -26,7 +26,7 @@ export class Device extends Emitter {
 	state = {
 		mode: null,
 		voltage: null, // volt
-		power: false,
+		power: false, // null: unknown, the instrument cannot tell
 		sampling: false,
 		spikeFilter: true,
 	};
@@ -35,7 +35,7 @@ export class Device extends Emitter {
 	info = { name: 'Device', simulated: false, firmware: null, details: {} };
 
 	async open() { throw new Error('Not implemented'); }
-	/** Must leave the instrument idle; never throws. */
+	/** Stops sampling but leaves the output as it is; never throws. */
 	async close() {}
 	async start() { throw new Error('Not implemented'); }
 	async stop() { throw new Error('Not implemented'); }

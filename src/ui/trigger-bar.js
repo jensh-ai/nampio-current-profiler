@@ -1,0 +1,213 @@
+// The trigger bar: settings of the trigger, and keys that jump from one
+// trigger point to the next, for example across long sleep phases.
+import { si } from '../core/format.js';
+import { analyzePeriodic } from '../measure/periodic.js';
+import { TriggerScanner, upperBound } from '../measure/trigger.js';
+import { $, el, toast } from './dom.js';
+
+// A trigger point is shown this far from the left edge of the window.
+const POSITION = 0.2;
+const FOLLOW_INTERVAL_MS = 300;
+const LEVEL_MIN = 1e-7;
+const LEVEL_MAX = 1;
+
+const SETTINGS = ['triggerOn', 'triggerSource', 'triggerEdge', 'triggerLevel', 'triggerQuiet'];
+
+export class TriggerBar {
+	#settings;
+	#chart;
+	#recording = null;
+	#scanner = null;
+	#current = -1; // index of the point that was jumped to
+	#jumpView = null; // view after the jump; any other view ends "current"
+	#armedAt = 0; // single mode: first sample that may trigger
+	#shown = { from: 0, at: -Infinity };
+	#onSingle;
+	#rescanTimer = null;
+
+	/** @param {() => void} onSingle called when a single trigger is complete */
+	constructor(settings, chart, onSingle) {
+		this.#settings = settings;
+		this.#chart = chart;
+		this.#onSingle = onSingle;
+		this.#build();
+		chart.liveView = () => this.#liveView();
+		chart.on('triggerlevel', (level) => this.#setLevel(level));
+		chart.on('view', () => this.#renderPosition());
+		for (const key of SETTINGS) settings.on(key, () => this.#rescanSoon());
+		settings.on('triggerMode', () => { this.#rearm(); this.render(); });
+		this.render();
+	}
+
+	setRecording(recording) {
+		this.#recording = recording;
+		this.#armedAt = 0;
+		this.#rescan();
+	}
+
+	/** New samples have arrived; call before the chart advances. */
+	advance() {
+		if (!this.#scanner) return;
+		const before = this.#scanner.points.length;
+		this.#scanner.scan();
+		if (this.#scanner.points.length !== before) this.#renderPosition();
+		if (this.#settings.get('triggerMode') !== 'single') return;
+		const hit = this.#firstSince(this.#armedAt);
+		if (hit !== undefined && this.#complete(hit)) {
+			this.#armedAt = Infinity;
+			this.#onSingle();
+			this.jumpTo(this.#scanner.points.indexOf(hit));
+		}
+	}
+
+	/** Jump to the next (+1) or previous (-1) trigger point. */
+	step(direction) {
+		const points = this.#scanner?.points ?? [];
+		if (!points.length) return;
+		let target;
+		if (this.#isCurrent()) {
+			target = this.#current + direction;
+		} else {
+			const reference = this.#chart.view.from + POSITION * this.#chart.span;
+			const after = upperBound(points, reference);
+			target = direction > 0 ? after : after - 1;
+		}
+		if (target >= 0 && target < points.length) this.jumpTo(target);
+	}
+
+	jumpTo(index) {
+		const point = this.#scanner.points[index];
+		const span = this.#chart.span;
+		this.#chart.setView(point - POSITION * span, point + (1 - POSITION) * span);
+		this.#current = index;
+		this.#jumpView = this.#chart.view;
+		this.#publish();
+		this.#renderPosition();
+	}
+
+	render() {
+		const get = (key) => this.#settings.get(key);
+		const on = get('triggerOn');
+		$('#triggerBar').hidden = !on;
+		$('#trigger').setAttribute('aria-pressed', String(on));
+		this.source.value = get('triggerSource');
+		this.edge.value = get('triggerEdge');
+		this.mode.value = get('triggerMode');
+		if (document.activeElement !== this.level) this.level.value = String(Number((get('triggerLevel') * 1000).toPrecision(4)));
+		if (document.activeElement !== this.quiet) this.quiet.value = String(Number((get('triggerQuiet') * 1000).toPrecision(4)));
+		this.levelBox.hidden = this.auto.hidden = get('triggerSource') !== 'current';
+		this.#renderPosition();
+	}
+
+	#build() {
+		const settings = this.#settings;
+		const select = (label, key, options) => el('select', { 'aria-label': label, title: label, onchange: (e) => settings.set(key, e.target.value) },
+			options.map(([value, text]) => el('option', { value }, text)));
+		const number = (label, apply) => el('input', { type: 'text', inputmode: 'decimal', 'aria-label': label, autocomplete: 'off',
+			onchange: (e) => { apply(parseFloat(e.target.value.replace(',', '.')) / 1000); e.target.blur(); this.render(); },
+			onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); } });
+
+		this.source = select('Trigger source', 'triggerSource', [['current', 'Current'], ...Array.from({ length: 8 }, (_, n) => [`D${n}`, `D${n}`])]);
+		this.edge = select('Trigger edge', 'triggerEdge', [['rising', '↑ rising'], ['falling', '↓ falling']]);
+		this.level = number('Trigger level in milliampere', (v) => this.#setLevel(v));
+		this.levelBox = el('label', { title: 'Can also be dragged at the left edge of the chart' }, 'Level ', this.level, ' mA');
+		this.auto = el('button', { type: 'button', title: 'Choose a level between the quiet and the active current of the window', onclick: () => this.#autoLevel() }, 'Auto');
+		this.quiet = number('Quiet time in milliseconds', (v) => { if (v >= 0 && v <= 3600) settings.set('triggerQuiet', v); });
+		this.mode = select('What a trigger does while measuring', 'triggerMode', [['mark', 'Mark only'], ['follow', 'Show latest'], ['single', 'Stop after one']]);
+		this.previous = el('button', { type: 'button', title: 'Previous trigger point (P)', 'aria-label': 'Previous trigger point', onclick: () => this.step(-1) }, '◀');
+		this.position = el('output', { class: 'trigger-position' });
+		this.next = el('button', { type: 'button', title: 'Next trigger point (N)', 'aria-label': 'Next trigger point', onclick: () => this.step(1) }, '▶');
+		$('#triggerBar').append(
+			this.source, this.edge, this.levelBox, this.auto,
+			el('label', { title: 'Only trigger after the signal was quiet for this long. Joins bursts to one trigger point.' }, 'after quiet ', this.quiet, ' ms'),
+			this.mode, el('span', { class: 'gap' }),
+			el('span', { class: 'trigger-steps' }, this.previous, this.position, this.next));
+	}
+
+	#setLevel(level) {
+		if (!Number.isFinite(level)) return;
+		this.#settings.set('triggerLevel', Number(Math.min(LEVEL_MAX, Math.max(LEVEL_MIN, level)).toPrecision(3)));
+	}
+
+	#autoLevel() {
+		const view = this.#chart.view;
+		const found = this.#recording?.length ? analyzePeriodic(this.#recording, view.from, view.to) : null;
+		if (!found) return toast('There is no data in the window yet.');
+		this.#setLevel(found.threshold);
+	}
+
+	#rearm() { this.#armedAt = this.#recording?.length ?? 0; }
+
+	// Typing and dragging change the settings quickly; a search over a long
+	// recording should not run for every step.
+	#rescanSoon() {
+		this.render();
+		this.#publish();
+		this.#rescanTimer ??= setTimeout(() => { this.#rescanTimer = null; this.#rearm(); this.#rescan(); }, 100);
+	}
+
+	#rescan() {
+		const get = (key) => this.#settings.get(key);
+		this.#current = -1;
+		this.#scanner = get('triggerOn') && this.#recording
+			? new TriggerScanner(this.#recording, { source: get('triggerSource'), edge: get('triggerEdge'), level: get('triggerLevel'), quiet: get('triggerQuiet') })
+			: null;
+		this.#scanner?.scan();
+		this.#publish();
+		this.render();
+	}
+
+	#publish() {
+		const on = this.#settings.get('triggerOn');
+		this.#chart.trigger = on
+			? {
+				points: this.#scanner?.points ?? [],
+				current: this.#isCurrent() ? this.#scanner.points[this.#current] : null,
+				level: this.#settings.get('triggerSource') === 'current' ? this.#settings.get('triggerLevel') : null,
+			}
+			: null;
+		this.#chart.redraw();
+	}
+
+	#isCurrent() {
+		return this.#current >= 0 && this.#chart.view === this.#jumpView;
+	}
+
+	#renderPosition() {
+		if (!this.position) return;
+		const points = this.#scanner?.points ?? [];
+		const current = this.#isCurrent();
+		if (!current && this.#current >= 0) { this.#current = -1; this.#publish(); }
+		const reference = this.#chart.view.from + POSITION * this.#chart.span;
+		const before = current ? this.#current : upperBound(points, reference);
+		this.previous.disabled = before <= 0;
+		this.next.disabled = current ? this.#current >= points.length - 1 : before >= points.length;
+		const count = `${points.length}${this.#scanner?.full ? '+' : ''}`;
+		this.position.textContent = current ? `${this.#current + 1} / ${count}` : count;
+		this.position.title = points.length ? `${count} trigger points` : `No trigger points${this.#settings.get('triggerSource') === 'current' ? ` at ${si(this.#settings.get('triggerLevel'), 'A', 3)}` : ''}`;
+	}
+
+	// ---- while measuring ------------------------------------------------
+
+	#complete(point) { return this.#recording.length >= point + (1 - POSITION) * this.#chart.span; }
+
+	#firstSince(index) {
+		const points = this.#scanner.points;
+		return points[upperBound(points, index - 1)];
+	}
+
+	/** Start of the window while following; undefined for the live edge. */
+	#liveView() {
+		if (!this.#scanner || this.#settings.get('triggerMode') !== 'follow') return undefined;
+		const points = this.#scanner.points;
+		// The latest trigger whose window is completely recorded
+		const k = upperBound(points, this.#recording.length - (1 - POSITION) * this.#chart.span) - 1;
+		if (k < 0) return undefined;
+		const now = performance.now();
+		const from = points[k] - POSITION * this.#chart.span;
+		// Hold each picture for a moment, otherwise frequent triggers flicker.
+		if (now - this.#shown.at < FOLLOW_INTERVAL_MS && this.#shown.recording === this.#recording && this.#shown.span === this.#chart.span) return this.#shown.from;
+		this.#shown = { from, at: now, recording: this.#recording, span: this.#chart.span };
+		return from;
+	}
+}

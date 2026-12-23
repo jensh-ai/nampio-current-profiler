@@ -10,11 +10,12 @@ import { MEASUREMENTS, tile } from './measure/registry.js';
 import { Chart } from './ui/chart.js';
 import { aboutDialog, calibrationDialog, firmwareDialog } from './ui/dialogs.js';
 import { $, attachMenu, dialog, el, menuItem, menuTitle, toast } from './ui/dom.js';
+import { TriggerBar } from './ui/trigger-bar.js';
 import { watchForUpdates } from './ui/updates.js';
 
 const SPANS = [[0.01, '10 ms'], [0.1, '100 ms'], [1, '1 s'], [10, '10 s'], [60, '1 min'], [600, '10 min']];
 const RATES = [100000, 50000, 20000, 10000, 5000, 1000, 100];
-const VOLTAGE_LIMITS = [1.8, 3.6, 5];
+const VOLTAGE_LIMITS = [1.8, 3.3, 3.6, 4.2, 5];
 const VOLTAGE_STEP = 0.1;
 // Five bytes per sample plus summaries; small devices get a smaller limit.
 const MAX_SAMPLES = (navigator.deviceMemory ?? 8) <= 4 ? 40e6 : 100e6;
@@ -31,6 +32,10 @@ let decimator = null;
 let saved = true; // the recording exists as a file, or there is nothing to lose
 let connecting = false;
 let wakeLock = null;
+const trigger = new TriggerBar(settings, chart, () => {
+	stop();
+	toast('Triggered, the measurement was stopped.');
+});
 const panels = new Map(); // id -> { node, instance }
 
 // ---- device ------------------------------------------------------------
@@ -77,7 +82,13 @@ async function reconnectKnown() {
 
 async function openDevice(next) {
 	next.on('samples', (samples) => receive(next, samples));
-	next.on('state', () => { if (next === device) renderDevice(); });
+	next.on('state', ({ power }) => {
+		if (next !== device) return;
+		// An unplugged instrument reports "off", so this is only kept when the
+		// connection was closed on purpose or the page was left.
+		if (!next.info.simulated && power !== null) settings.set('outputLeftOn', power);
+		renderDevice();
+	});
 	next.on('notice', ({ level, text }) => toast(text, { level }));
 	next.on('closed', ({ reason }) => {
 		if (next !== device) return;
@@ -91,10 +102,19 @@ async function openDevice(next) {
 	await next.open();
 	device = next;
 	next.setSpikeFilter(settings.get('spikeFilter'));
-	// The saved voltage is set, but the output always starts switched off: the
-	// target on the table may be a different one than last time.
-	await next.setVoltage(Math.min(settings.get('voltage'), settings.get('voltageLimit')));
-	await next.setMode(settings.get('mode'));
+	const volt = Math.min(settings.get('voltage'), settings.get('voltageLimit'));
+	const unchanged = next.state.mode === settings.get('mode') && Math.abs(next.state.voltage - volt) < 0.0005;
+	if (!next.info.simulated && settings.get('outputLeftOn') && unchanged) {
+		// The target may still be running and must not be interrupted. The
+		// instrument cannot tell, and it may have been unplugged meanwhile, so
+		// the state stays unknown and nothing is switched on by itself.
+		await next.setVoltage(volt);
+	} else {
+		// The target on the table may be a different one than last time, so the
+		// output starts switched off (setMode does that).
+		await next.setVoltage(volt);
+		await next.setMode(settings.get('mode'));
+	}
 	next.queryFirmware({ interactive: false }).catch(() => {});
 	if (next.info.calibrationWarnings?.length) {
 		toast('Some calibration values of this instrument look unusual.', { level: 'warning', action: { label: 'Show', run: () => calibrationDialog(next) } });
@@ -145,6 +165,16 @@ async function setOutput(on) {
 	if (device?.state.sampling) recording?.addEvent('output', on ? 'on' : 'off');
 }
 
+async function toggleOutput() {
+	if (device.state.power !== null) return setOutput(!device.state.power);
+	const answer = await dialog(
+		'Is the output still on?',
+		el('p', {}, `It was on when you left, but the instrument cannot tell whether it still is. If it was unplugged meanwhile, it is off. The voltage is ${device.state.voltage.toFixed(2)} V.`),
+		[{ label: 'Cancel', value: null }, { label: 'Switch off', value: 'off' }, { label: 'Switch on', value: 'on', primary: true }],
+	);
+	if (answer && device) await setOutput(answer === 'on');
+}
+
 // ---- recording -----------------------------------------------------------
 
 async function start() {
@@ -172,9 +202,10 @@ async function start() {
 	saved = false;
 	store.attach(recording);
 	chart.setRecording(recording, settings.get('span') * recording.sampleRate);
+	trigger.setRecording(recording);
 	chart.setFollow(true);
 	const mode = device.capabilities.modes.find((m) => m.id === device.state.mode);
-	if (mode?.sourcesPower && !device.state.power) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
+	if (mode?.sourcesPower && device.state.power === false) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
 	await command((d) => d.start());
 	wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
 	renderAll();
@@ -198,6 +229,7 @@ function receive(source, samples) {
 	if (!current.length) return;
 	const room = MAX_SAMPLES - recording.length;
 	recording.append(current.subarray(0, room), logic.subarray(0, room));
+	trigger.advance();
 	chart.advance();
 	scheduleReadouts();
 	if (recording.length >= MAX_SAMPLES && device.state.sampling) {
@@ -210,6 +242,7 @@ function show(next, { asSaved }) {
 	recording = next;
 	saved = asSaved;
 	chart.setRecording(recording, recording.length);
+	trigger.setRecording(recording);
 	chart.setFollow(false);
 	chart.fit();
 	renderAll();
@@ -399,9 +432,11 @@ function renderDevice() {
 
 	const output = $('#output');
 	output.disabled = !device;
-	pressed(output, state?.power);
-	$('#outputState').textContent = state?.power ? 'on' : 'off';
-	$('#lampOutput').className = `lamp${state?.power ? ' hot' : ''}`;
+	const unknown = state?.power === null;
+	output.setAttribute('aria-pressed', unknown ? 'mixed' : String(!!state?.power));
+	$('#outputState').textContent = unknown ? '?' : state?.power ? 'on' : 'off';
+	$('#lampOutput').className = `lamp${unknown ? ' busy' : state?.power ? ' hot' : ''}`;
+	output.title = unknown ? 'The output was on when you left. The instrument cannot tell whether it still is.' : '';
 
 	const run = $('#run');
 	run.disabled = !device;
@@ -441,7 +476,7 @@ function connectMenu() {
 		items.push(menuTitle(device.info.name));
 		if (device.capabilities.calibration) items.push(menuItem('Calibration …', () => calibrationDialog(device), { hint: 'Show and back up the stored values' }));
 		if (device.capabilities.firmwareQuery) items.push(menuItem('Firmware version …', () => firmwareDialog(device)));
-		items.push(menuItem('Disconnect', () => disconnect().then(renderAll), { hint: 'Switches the output off' }));
+		items.push(menuItem('Disconnect', () => disconnect().then(renderAll), { hint: device.state.power === false ? 'The output stays off' : 'The output stays on' }));
 	}
 	return items;
 }
@@ -551,7 +586,8 @@ function wire() {
 	};
 	$('#voltUp').addEventListener('click', () => stepVoltage(1));
 	$('#voltDown').addEventListener('click', () => stepVoltage(-1));
-	$('#output').addEventListener('click', () => setOutput(!device.state.power));
+	$('#output').addEventListener('click', toggleOutput);
+	$('#trigger').addEventListener('click', () => settings.set('triggerOn', !settings.get('triggerOn')));
 	$('#run').addEventListener('click', () => (device?.state.sampling ? stop() : start()));
 
 	$('#fit').addEventListener('click', () => chart.fit());
@@ -594,7 +630,10 @@ function wire() {
 			l: () => chart.setFollow(true),
 			m: addMarker,
 			f: toggleFullscreen,
-			o: () => { if (device) setOutput(!device.state.power); },
+			o: () => { if (device) toggleOutput(); },
+			t: () => settings.set('triggerOn', !settings.get('triggerOn')),
+			n: () => trigger.step(1),
+			p: () => trigger.step(-1),
 			Escape: () => { if (chart.selection) chart.setSelection(null); else $('#workspace').classList.remove('maximized'); },
 		}[e.key];
 		if (!action) return;

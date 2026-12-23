@@ -63,7 +63,7 @@ export class Ppk2 extends Device {
 			this.info.calibrationWarnings = metadata.warnings;
 			this.info.details = { calibrated: metadata.calibrated, hardware: metadata.fields.hw ?? null, ia: metadata.fields.ia ?? null };
 			this.#decoder.calibration = metadata.calibration;
-			this.updateState({ mode: metadata.mode, voltage: metadata.voltage, power: false });
+			this.updateState({ mode: metadata.mode, voltage: metadata.voltage, power: null });
 		} catch (error) {
 			await this.#shutDown();
 			throw error;
@@ -75,17 +75,16 @@ export class Ppk2 extends Device {
 		clearInterval(this.#watchdog);
 		try {
 			if (this.state.sampling) await this.#transport.write(command.stopSampling());
-			// Never leave a target powered without anybody watching.
-			await this.#transport.write(command.setOutput(false));
 			await delay(30);
 		} catch {
 			// The instrument may already be gone.
 		}
 		await this.#shutDown();
-		this.updateState({ sampling: false, power: false });
+		this.updateState({ sampling: false }); // the output keeps its state
 		this.emit('closed', { reason: null });
 	}
 
+	/** Switches the output off in source mode, on in ampere mode. */
 	async setMode(mode) {
 		// The output must be off while the source is switched in.
 		await this.#transport.write(command.setOutput(false));

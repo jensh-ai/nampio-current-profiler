@@ -148,10 +148,10 @@ const steps = {
 		assert.ok(!sent.some((c) => c[0] === 0x0c && c[1] === 1));
 		assert.equal(await page.getAttribute('#output', 'aria-pressed'), 'false');
 
-		await page.fill('#voltage', '4.5'); // above the limit of 3.6 V
+		await page.fill('#voltage', '3.5'); // above the limit of 3.3 V
 		await page.press('#voltage', 'Enter');
 		sent = await page.evaluate(() => window.__sent);
-		assert.ok(!sent.some((c) => c[0] === 0x0d && ((c[1] << 8) | c[2]) > 3600));
+		assert.ok(!sent.some((c) => c[0] === 0x0d && ((c[1] << 8) | c[2]) > 3300));
 		assert.equal(await page.inputValue('#voltage'), '1.80');
 
 		await page.click('#output');
@@ -194,7 +194,101 @@ const steps = {
 		await page.click('#connect');
 		await page.click('.menu-item:has-text("Disconnect")');
 		await page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'Connect');
-		assert.deepEqual(await page.evaluate(() => window.__sent.at(-1)), [0x0c, 0]);
+		await context.close();
+	},
+
+	async 'hardware: the output survives disconnecting and reconnecting'() {
+		const { context, page } = await open({}, { hardware: true });
+		const connected = (label) => page.waitForFunction((l) => document.querySelector('#connectLabel').textContent === l, label);
+		const outputCommands = () => page.evaluate(() => window.__sent.filter((c) => c[0] === 0x0c));
+		await page.click('#emptyConnect');
+		await connected('PPK2');
+		await page.click('#output');
+		await page.waitForSelector('#output[aria-pressed="true"]');
+		await page.evaluate(() => { window.__sent.length = 0; });
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Disconnect")');
+		await connected('Connect');
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Nordic PPK2")');
+		await connected('PPK2');
+		// Neither step touched the output, and the app admits what it cannot know
+		assert.deepEqual(await outputCommands(), []);
+		assert.equal(await text(page, '#outputState'), '?');
+		await page.click('#output');
+		await page.click('.dialog button:has-text("Switch off")');
+		await page.waitForSelector('#output[aria-pressed="false"]');
+		assert.deepEqual(await outputCommands(), [[0x0c, 0]]);
+
+		// After unplugging, the output is certainly off
+		await page.click('#output');
+		await page.waitForSelector('#output[aria-pressed="true"]');
+		await page.evaluate(() => window.__port.unplug());
+		await connected('Connect');
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Nordic PPK2")');
+		await connected('PPK2');
+		assert.equal(await text(page, '#outputState'), 'off');
+		await context.close();
+	},
+
+	async 'trigger: jump, drag the level, follow, stop after one'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.click('#trigger');
+		await page.waitForFunction(() => /^([5-9]|1\d)\.\d+ s/.test(document.querySelector('#statusRight').textContent));
+		await page.click('#run');
+		await page.click('.spans button:text-is("100 ms")');
+		await page.click('#fit');
+		await page.click('.spans button:text-is("100 ms")');
+		const position = () => text(page, '.trigger-position');
+		const total = Number((await position()).split('/').at(-1));
+		assert.ok(total > 10 && total < 40, `${total} trigger points`);
+		// Walk back to the first and forward to the last point
+		for (let i = 0; i < 60; i++) await page.keyboard.press('p');
+		assert.equal(await position(), `1 / ${total}`);
+		await page.keyboard.press('n');
+		assert.equal(await position(), `2 / ${total}`);
+		await page.click('#ylog');
+		await page.waitForTimeout(400);
+		await page.screenshot({ path: `${OUT}trigger.png` });
+		for (let i = 0; i < 60; i++) await page.keyboard.press('n');
+		assert.equal(await position(), `${total} / ${total}`);
+
+		// Drag the handle at the axis upwards: only the radio is above 10 mA
+		await page.click('#fit');
+		await page.waitForTimeout(200);
+		const box = await page.locator('#chart').boundingBox();
+		const y = await page.evaluate(() => {
+			const canvas = document.querySelector('#chart');
+			const [r, g, b] = [255, 157, 66];
+			const k = devicePixelRatio;
+			const column = canvas.getContext('2d').getImageData(Math.round(45 * k), 0, 1, canvas.height).data;
+			for (let i = 0; i < canvas.height; i++) if (column[i * 4] === r && column[i * 4 + 1] === g && column[i * 4 + 2] === b) return i / k + 6;
+			return null;
+		});
+		assert.ok(y, 'no level handle');
+		await page.mouse.move(box.x + 45, box.y + y);
+		await page.mouse.down();
+		await page.mouse.move(box.x + 45, box.y + y - 100, { steps: 6 });
+		await page.mouse.up();
+		await page.waitForTimeout(300);
+		assert.ok(Number(await position()) < total, await position());
+
+		// Stop after one: a new recording ends by itself, showing the trigger
+		await page.fill('[aria-label="Trigger level in milliampere"]', '1');
+		await page.keyboard.press('Enter');
+		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
+		await page.click('#run');
+		await page.click('.dialog button:has-text("Replace")');
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start' && /^1 \/ /.test(document.querySelector('.trigger-position').textContent), null, { timeout: 15000 });
+		// Follow: the window stays on trigger points while data keeps coming
+		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'follow');
+		await page.click('#run');
+		await page.click('.dialog button:has-text("Replace")');
+		await page.waitForTimeout(2500);
+		assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true');
+		await page.screenshot({ path: `${OUT}trigger-follow.png` });
 		await context.close();
 	},
 
@@ -202,6 +296,7 @@ const steps = {
 		for (const [name, viewport] of Object.entries({ tablet: { width: 820, height: 1180 }, 'tablet-wide': { width: 1180, height: 820 }, phone: { width: 390, height: 844 }, 'phone-wide': { width: 844, height: 390 }, small: { width: 320, height: 640 } })) {
 			const { context, page } = await open({ viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 			await page.click('#emptyDemo');
+			await page.click('#trigger');
 			await page.click('#measureMenu');
 			await page.click('.menu-item:has-text("Periodic events")');
 			await page.waitForTimeout(4500);

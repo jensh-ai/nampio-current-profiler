@@ -23,6 +23,8 @@ asking.
 - **Above base load:** what one activity costs on top of the base load
 - **Periodic events:** finds recurring events and measures period, jitter,
   length and charge, even if several kinds overlap
+- **Trigger** on current or a logic channel: jump from one trigger point to the
+  next and skip long sleep phases, keep the latest one in view, or stop after one
 - Live view, zoom and scroll with mouse, track pad and touch, overview of the
   whole recording, logarithmic axis, markers, full screen
 - The current recording is kept in the browser and survives a reload
@@ -57,9 +59,11 @@ Browsers installed as Snap or Flatpak may need additional permissions.
 The PPK2 offers two serial ports with the same name, and only one of them
 answers. If the app says so, connect again and pick the other one.
 
-The output is always off after connecting, so that a saved voltage never
-reaches the wrong target. The voltage is limited to 3.6 V until you raise the
-limit under *Setup*.
+Disconnecting or closing the page leaves the output as it is, so a target can
+keep running. After reconnecting, the app shows `?` then, because the PPK2
+cannot tell its state. In all other cases the output is off after connecting,
+so that a saved voltage does not reach the wrong target. The voltage is limited
+to 3.3 V until you raise the limit under *Setup*.
 
 ## Development
 

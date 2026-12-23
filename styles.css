@@ -28,6 +28,7 @@
 	--overlay: #ff8fa3;
 	--event: #c3a6ff;
 	--lost: #5a1f24;
+	--trigger: #ff9d42;
 
 	--mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
 	font: 14px/1.35 system-ui, "Helvetica Neue", Arial, sans-serif;
@@ -117,6 +118,14 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .toolbar button:hover { color: var(--bright); border-color: var(--text); }
 .toolbar button[aria-pressed="true"] { background: var(--text); color: var(--screen); border-color: var(--text); }
 .toolbar .gap { flex: 1; }
+.trigger-bar { gap: 8px; padding-top: 4px; font-size: 13px; }
+.trigger-bar label { white-space: nowrap; }
+.trigger-bar input, .trigger-bar select { min-height: 27px; padding: 2px 6px; border: 1px solid var(--screen-edge); border-radius: 4px; background: var(--screen-key); color: var(--bright); }
+.trigger-bar input { width: 4.8em; text-align: right; font-family: var(--mono); }
+.trigger-steps { display: inline-flex; align-items: center; }
+.trigger-steps button { min-width: 38px; border-color: var(--trigger); color: var(--trigger); }
+.trigger-position { min-width: 6.5em; text-align: center; font-family: var(--mono); color: var(--trigger); }
+#trigger[aria-pressed="true"] { background: var(--trigger); border-color: var(--trigger); }
 .plot { position: relative; flex: 1; min-height: 0; }
 #chart { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
 #minimap { width: 100%; height: 44px; flex: none; border-top: 1px solid var(--grid); touch-action: none; cursor: pointer; }
@@ -240,6 +249,9 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 	.toolbar .spans button { flex: 1; padding-inline: 2px; }
 	.toolbar > button { flex: 1; padding-inline: 4px; }
 	.toolbar .gap { display: none; }
+	.trigger-bar > button { flex: none; padding-inline: 9px; }
+	.trigger-steps { flex: 1; }
+	.trigger-steps button { flex: 1; }
 	#minimap { height: 36px; }
 	.readouts { grid-template-columns: 1fr; gap: 6px; margin: 0 2px; }
 	.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 10px; }

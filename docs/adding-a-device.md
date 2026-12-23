@@ -8,7 +8,7 @@
    and a `Uint8Array` of equal length, at the constant rate given by
    `capabilities.sampleRate`. Fill gaps with `NaN` (logic 0), so that the
    time axis stays right.
-4. `close()` must switch the output off, and must not throw if the instrument
+4. `close()` must leave the output as it is, and must not throw if the instrument
    is already gone.
 5. Add an entry to `DEVICE_TYPES` in `src/devices/registry.js`.
 

@@ -38,6 +38,14 @@ rate. A sample needs about 5.6 bytes.
 A recording ends at 100 million samples (40 million on devices with little
 memory): nearly 17 minutes at 100 kS/s, or 27 hours at 1 kS/s.
 
+## Trigger
+
+`src/measure/trigger.js` searches the recording for crossings of a level after
+a quiet time. It continues where it stopped, and skips blocks that cannot
+contain a crossing. Trigger points are not stored; they are found again when a
+recording is opened or a setting changes. `src/ui/trigger-bar.js` moves the
+window to them. The trigger does not limit what is recorded.
+
 ## Persistence
 
 Every two seconds the new part of the recording goes to IndexedDB. Only the

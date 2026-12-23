@@ -16,15 +16,22 @@ each can be changed.
    this as a known problem on Linux.
 6. Does Nordic's app open an exported `.ppk2` file?
 7. Is the instrument quiet 120 ms after "stop sampling"?
+8. Does the output stay on when the port is closed, and does `VDD` in the
+   metadata follow a changed voltage? The app relies on both to reconnect
+   without interrupting the target.
+
+## Decided
+
+- Disconnecting keeps the state of the output.
+- The voltage limit is 3.3 V and can be raised in *Setup*.
+- Readings below 0.2 µA are kept, not set to zero.
+- There is a trigger with keys to jump between trigger points.
 
 ## Behaviour
 
 | Decision | Reason | Alternative |
 | --- | --- | --- |
-| Output off after connecting and disconnecting | A saved voltage must not reach another target | Keep it on, for long runs without the app |
-| Voltage limit 3.6 V by default | Protects typical targets | 5 V, like Nordic's app |
 | Saved voltage wins over the one stored in the PPK2 | Requested: settings are kept | Take the voltage of the instrument |
-| Readings below 0.2 µA are kept | Cutting them shifts the average | Set to zero, like Nordic's app |
 | Default rate 100 kS/s, end after 17 minutes | Nothing is missed | Lower rate, or drop the oldest data |
 | Only the latest recording is kept in the browser | Simple, limited space | A list of recordings |
 | Energy uses the last voltage of the recording | Simple | Account for changes in between |
@@ -32,7 +39,7 @@ each can be changed.
 
 ## Not included yet
 
-- Trigger mode ("Scope" in Nordic's app)
+- Recording only around trigger points, to measure for days at full rate
 - Editing and deleting markers
 - Several base levels for *Above base load*
 - Ideas for measurements: battery life, histogram of the current, comparison

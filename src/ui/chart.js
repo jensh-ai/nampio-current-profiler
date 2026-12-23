@@ -5,6 +5,7 @@
 // chart does not care about the sample rate except for labels.
 import { Emitter } from '../core/emitter.js';
 import { duration, si } from '../core/format.js';
+import { upperBound } from '../measure/trigger.js';
 
 const LEFT = 62;
 const RIGHT = 10;
@@ -26,6 +27,8 @@ export class Chart extends Emitter {
 	yLock = null; // { min, max } or null for automatic
 	channels = 0; // bit mask of visible logic channels
 	overlays = []; // see #drawOverlay
+	trigger = null; // { points: sample indices, current, level }
+	liveView = null; // () => first sample to show while following, or undefined
 	#canvas;
 	#minimap;
 	#ctx;
@@ -52,7 +55,7 @@ export class Chart extends Emitter {
 
 	readColors() {
 		const style = getComputedStyle(this.#canvas);
-		for (const name of ['trace', 'grid', 'axis', 'text', 'select', 'logic', 'overlay', 'event', 'screen', 'lost']) {
+		for (const name of ['trace', 'grid', 'axis', 'text', 'select', 'logic', 'overlay', 'event', 'screen', 'lost', 'trigger']) {
 			this.#colors[name] = style.getPropertyValue(`--${name}`).trim();
 		}
 		this.redraw();
@@ -73,7 +76,7 @@ export class Chart extends Emitter {
 
 	/** New samples have arrived. */
 	advance() {
-		if (this.follow && this.recording) this.#place(Math.max(this.span, this.recording.length) - this.span, this.span);
+		if (this.follow && this.recording) this.#place(this.liveView?.() ?? Math.max(this.span, this.recording.length) - this.span, this.span);
 		this.redraw();
 	}
 
@@ -193,6 +196,13 @@ export class Chart extends Emitter {
 		return top + height * (1 - f);
 	}
 
+	#toValue(y) {
+		const { top, height } = this.#plot;
+		const { min, max } = this.#y;
+		const f = Math.min(1, Math.max(0, 1 - (y - top) / height));
+		return this.yScale === 'log' ? 10 ** (Math.log10(min) + f * (Math.log10(max) - Math.log10(min))) : min + f * (max - min);
+	}
+
 	// ---- drawing --------------------------------------------------------
 
 	#prepare(canvas, ctx) {
@@ -226,11 +236,13 @@ export class Chart extends Emitter {
 		this.#drawLost(ctx, plot, bins);
 		this.#drawTrace(ctx, bins);
 		for (const overlay of this.overlays) this.#drawOverlay(ctx, plot, overlay);
+		this.#drawTriggers(ctx, plot);
 		this.#drawEvents(ctx, plot);
 		this.#drawSelection(ctx, plot);
 		this.#drawLogic(ctx, plot, bins);
 		ctx.restore();
 		this.#drawLaneLabels(ctx, plot);
+		this.#drawTriggerLevel(ctx, plot);
 		this.#drawCursor(ctx, plot);
 	}
 
@@ -381,6 +393,63 @@ export class Chart extends Emitter {
 			}
 		}
 		ctx.setLineDash([]);
+	}
+
+	// Arrow heads at the bottom of the plot, and a line for the current point.
+	#drawTriggers(ctx, plot) {
+		if (!this.trigger) return;
+		const { points, current } = this.trigger;
+		const bottom = plot.top + plot.height;
+		ctx.fillStyle = ctx.strokeStyle = this.#colors.trigger;
+		let last = -Infinity;
+		for (let k = upperBound(points, this.view.from - 1); k < points.length && points[k] <= this.view.to; k++) {
+			const x = this.#toX(points[k]);
+			if (x - last < 2) continue;
+			last = x;
+			ctx.beginPath();
+			ctx.moveTo(x, bottom - 8);
+			ctx.lineTo(x - 4, bottom - 1);
+			ctx.lineTo(x + 4, bottom - 1);
+			ctx.fill();
+		}
+		if (current !== null) {
+			ctx.lineWidth = 1;
+			ctx.setLineDash([4, 3]);
+			line(ctx, this.#toX(current), plot.top, this.#toX(current), bottom);
+			ctx.setLineDash([]);
+		}
+	}
+
+	#levelY(plot) {
+		if (!this.trigger || this.trigger.level === null) return null;
+		// Outside of the axis the handle stays reachable at the border.
+		return Math.min(plot.top + plot.height, Math.max(plot.top, this.#toY(this.trigger.level)));
+	}
+
+	#drawTriggerLevel(ctx, plot) {
+		const y = this.#levelY(plot);
+		if (y === null) return;
+		ctx.fillStyle = ctx.strokeStyle = this.#colors.trigger;
+		ctx.lineWidth = 1;
+		ctx.setLineDash([1, 4]);
+		line(ctx, plot.left, y, plot.left + plot.width, y);
+		ctx.setLineDash([]);
+		ctx.beginPath();
+		ctx.moveTo(plot.left + 1, y);
+		ctx.lineTo(plot.left - 9, y - 6);
+		ctx.lineTo(plot.left - 20, y - 6);
+		ctx.lineTo(plot.left - 20, y + 6);
+		ctx.lineTo(plot.left - 9, y + 6);
+		ctx.fill();
+		ctx.fillStyle = this.#colors.screen;
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText('T', plot.left - 14, y + 0.5);
+	}
+
+	#onLevelHandle(p, pointerType) {
+		const y = this.#levelY(this.#plot);
+		return y !== null && p.x < LEFT + 4 && Math.abs(p.y - y) < (pointerType === 'mouse' ? 9 : 22);
 	}
 
 	#drawEvents(ctx, plot) {
@@ -591,7 +660,9 @@ export class Chart extends Emitter {
 		}
 		if (this.#pointers.size > 2) return;
 		const edge = this.#edgeAt(p.x, e.pointerType === 'mouse' ? 6 : 16);
-		if (edge) {
+		if (this.#onLevelHandle(p, e.pointerType)) {
+			this.#gesture = { type: 'level', start: p, moved: false };
+		} else if (edge) {
 			this.#gesture = { type: 'select', anchor: edge === 'from' ? this.selection.to : this.selection.from, moved: true };
 		} else if (e.shiftKey || this.tool === 'select') {
 			this.#gesture = { type: 'select', anchor: this.#toIndex(p.x), start: p, moved: false };
@@ -613,7 +684,7 @@ export class Chart extends Emitter {
 		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
 		const g = this.#gesture;
 		if (!g) {
-			this.#canvas.style.cursor = this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.#canvas.style.cursor = this.#onLevelHandle(p, 'mouse') ? 'ns-resize' : this.#edgeAt(p.x, 6) ? 'ew-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
 			this.redraw();
 			return;
 		}
@@ -630,7 +701,9 @@ export class Chart extends Emitter {
 		if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < 4) return;
 		g.moved = true;
 		clearTimeout(g.timer);
-		if (g.type === 'pan') {
+		if (g.type === 'level') {
+			this.emit('triggerlevel', this.#toValue(p.y));
+		} else if (g.type === 'pan') {
 			this.#canvas.style.cursor = 'grabbing';
 			const d = ((g.start.x - p.x) / this.#plot.width) * (g.view.to - g.view.from);
 			this.setView(g.view.from + d, g.view.to + d);
@@ -650,7 +723,7 @@ export class Chart extends Emitter {
 			return;
 		}
 		this.#gesture = null;
-		if (!g.moved && !cancelled && this.selection) {
+		if (!g.moved && !cancelled && this.selection && g.type !== 'level') {
 			const index = this.#toIndex(this.#position(e).x);
 			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);
 		}

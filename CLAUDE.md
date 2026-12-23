@@ -18,7 +18,9 @@ Read [docs/architecture.md](docs/architecture.md) first.
 
 ## Safety of the hardware
 
-- The output is off after connecting and after disconnecting.
+- Disconnecting leaves the output as it is. The app never switches it on by
+  itself, except in demo mode and as ampere meter, where it only closes the
+  path to an external supply.
 - Refuse a voltage outside the limits, never clamp it silently.
 - **Never send firmware or bootloader commands.** USB request `0x00` in
   `src/devices/ppk2/firmware.js` would reboot the PPK2 into its bootloader.

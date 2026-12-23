@@ -86,6 +86,7 @@ test('settings survive damaged storage and reject wrong types', () => {
 	assert.equal(s.get('voltage'), DEFAULTS.voltage);
 	assert.equal(s.get('mode'), 'ampere');
 	assert.deepEqual(s.get('panels'), []);
+	assert.equal(new Settings({ getItem: (k) => (k.endsWith('v1') ? '{"voltage":1.8,"voltageLimit":3.6}' : null) }).get('voltageLimit'), 3.3);
 	s.set('voltage', 1.8); // storage is full: still applies
 	assert.equal(s.get('voltage'), 1.8);
 });
