@@ -7,12 +7,19 @@
 //     body         DOM node shown in the panel
 //     update(ctx)  called when the range or the data changed, returns overlays
 //   }
+//   live         optional: true if the panel shows the running signal instead of
+//                the recording. The instrument then measures as long as the
+//                panel is open, also without a recording, and instead of
+//                update() the panel implements
+//     samples(current, sampleRate)  every packet, at the full rate, in ampere
+//     reset()                       the signal has ended or changed
 // }
 // host.refresh() asks for an update, e.g. after an option was changed.
 // ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
 import { chargeParts, durationParts, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
 import { analyzeBaseLoad } from './baseload.js';
+import { MeterStats } from './meter.js';
 import { analyzePeriodic } from './periodic.js';
 
 export function tile(label, parts, { main = false, title } = {}) {
@@ -131,7 +138,52 @@ function periodicPanel(host) {
 	};
 }
 
+const METER_READING = 0.1; // seconds averaged for the large number
+const METER_WINDOW = 2; // seconds for variance, minimum and maximum
+const METER_INTERVAL_MS = 200;
+
+function meterPanel() {
+	let stats = null;
+	let rate = 0;
+	let due = 0;
+	const body = el('div', { class: 'tiles' });
+	const show = () => {
+		const now = stats?.read(METER_READING);
+		const s = stats?.read(METER_WINDOW);
+		const current = (v) => siParts(v ?? NaN, 'A');
+		const deviation = current(s?.deviation);
+		// The square of the unit shown for the standard deviation, so (nA)² etc.
+		const variance = s?.variance > 0
+			? { number: String(Number((parseFloat(deviation.number) ** 2).toPrecision(4))), unit: `(${deviation.unit})²` }
+			: { number: s ? '0' : '–', unit: 'A²' };
+		const window = `Of all samples in the last ${METER_WINDOW} s`;
+		body.replaceChildren(
+			tile('DC current', current(now?.mean), { main: true, title: `Average of the last ${METER_READING * 1000} ms` }),
+			tile('Std. deviation, 2 s', deviation, { title: window }),
+			tile('Variance, 2 s', variance, { title: window }),
+			tile('Min, 2 s', current(s?.min), { title: window }),
+			tile('Max, 2 s', current(s?.max), { title: window }));
+	};
+	show();
+	return {
+		body,
+		samples(current, sampleRate) {
+			if (!stats || rate !== sampleRate) stats = new MeterStats(rate = sampleRate, METER_WINDOW);
+			stats.push(current);
+			if (performance.now() < due) return;
+			due = performance.now() + METER_INTERVAL_MS;
+			show();
+		},
+		reset() {
+			stats = null;
+			due = 0;
+			show();
+		},
+	};
+}
+
 export const MEASUREMENTS = [
+	{ id: 'meter', title: 'DC meter', hint: 'Present current and its variance, also without a recording', live: true, create: meterPanel },
 	{ id: 'baseload', title: 'Above base load', hint: 'Cost of one activity on top of a base load', create: baseLoadPanel },
 	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
 ];

@@ -31,6 +31,8 @@ let recording = null;
 let decimator = null;
 let saved = true; // the recording exists as a file, or there is nothing to lose
 let connecting = false;
+let measuring = false; // a recording is in progress; the instrument may also run without
+let switching = false; // sampling is being started or stopped
 let wakeLock = null;
 const trigger = new TriggerBar(settings, chart, () => {
 	stop();
@@ -87,15 +89,18 @@ async function openDevice(next) {
 		// An unplugged instrument reports "off", so this is only kept when the
 		// connection was closed on purpose or the page was left.
 		if (!next.info.simulated && power !== null) settings.set('outputLeftOn', power);
+		// The driver gave up because no more data arrived.
+		if (measuring && !switching && !next.state.sampling) finishRecording();
 		renderDevice();
 	});
 	next.on('notice', ({ level, text }) => toast(text, { level }));
 	next.on('closed', ({ reason }) => {
 		if (next !== device) return;
 		device = null;
+		resetLivePanels();
 		if (reason) {
-			toast(`${reason} The recording up to now is kept.`, { level: 'error' });
-			finishRecording();
+			toast(measuring ? `${reason} The recording up to now is kept.` : reason, { level: 'error' });
+			if (measuring) finishRecording();
 		}
 		renderDevice();
 	});
@@ -116,6 +121,8 @@ async function openDevice(next) {
 		await next.setMode(settings.get('mode'));
 	}
 	next.queryFirmware({ interactive: false }).catch(() => {});
+	resetLivePanels();
+	await syncSampling();
 	if (next.info.calibrationWarnings?.length) {
 		toast('Some calibration values of this instrument look unusual.', { level: 'warning', action: { label: 'Show', run: () => calibrationDialog(next) } });
 	}
@@ -124,7 +131,7 @@ async function openDevice(next) {
 async function disconnect() {
 	if (!device) return;
 	const old = device;
-	if (old.state.sampling) await stop();
+	if (measuring) await stop();
 	await old.close();
 }
 
@@ -153,7 +160,7 @@ async function setVoltage(value) {
 	const volt = Math.round(value * 100) / 100;
 	settings.set('voltage', volt);
 	await command((d) => d.setVoltage(volt));
-	if (device?.state.sampling && recording) {
+	if (measuring) {
 		recording.meta.voltage = volt;
 		recording.addEvent('voltage', `${volt.toFixed(2)} V`);
 	}
@@ -162,7 +169,20 @@ async function setVoltage(value) {
 
 async function setOutput(on) {
 	await command((d) => d.setPower(on));
-	if (device?.state.sampling) recording?.addEvent('output', on ? 'on' : 'off');
+	if (measuring) recording.addEvent('output', on ? 'on' : 'off');
+}
+
+async function setMode(mode) {
+	if (measuring) return;
+	settings.set('mode', mode);
+	await command(async (d) => {
+		// A live panel may keep the instrument measuring.
+		if (d.state.sampling) await d.stop();
+		await d.setMode(mode);
+	});
+	resetLivePanels();
+	await syncSampling();
+	renderDevice();
 }
 
 async function toggleOutput() {
@@ -178,7 +198,7 @@ async function toggleOutput() {
 // ---- recording -----------------------------------------------------------
 
 async function start() {
-	if (!device || device.state.sampling) return;
+	if (!device || measuring || switching) return;
 	if (recording?.length && !saved && settings.get('confirmReplace')) {
 		const answer = await dialog(
 			'Replace the current recording?',
@@ -206,17 +226,45 @@ async function start() {
 	chart.setFollow(true);
 	const mode = device.capabilities.modes.find((m) => m.id === device.state.mode);
 	if (mode?.sourcesPower && device.state.power === false) toast('The output is off, so the target gets no power.', { level: 'warning', action: { label: 'Switch on', run: () => setOutput(true) } });
-	await command((d) => d.start());
+	measuring = true;
+	await syncSampling();
+	if (!device?.state.sampling) measuring = false; // it could not be started
 	wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
 	renderAll();
 }
 
 async function stop() {
-	await command((d) => d.stop());
+	if (!measuring || switching) return;
+	if (!liveWanted()) {
+		// Stop the instrument first, so that the samples in flight are recorded.
+		switching = true;
+		await command((d) => d.stop());
+		switching = false;
+	}
 	await finishRecording();
 }
 
+const liveWanted = () => [...panels.values()].some((panel) => panel.live);
+
+/** The instrument measures while recording, and while a live panel is open. */
+async function syncSampling() {
+	if (switching) return; // the running call notices the change
+	switching = true;
+	for (;;) {
+		const wanted = measuring || liveWanted();
+		if (!device || device.state.sampling === wanted) break;
+		await command((d) => (wanted ? d.start() : d.stop()));
+		if (device?.state.sampling !== wanted) break; // failed, already reported
+	}
+	switching = false;
+}
+
+function resetLivePanels() {
+	for (const { instance } of panels.values()) instance.reset?.();
+}
+
 async function finishRecording() {
+	measuring = false;
 	wakeLock?.release().catch(() => {});
 	wakeLock = null;
 	renderAll();
@@ -224,7 +272,9 @@ async function finishRecording() {
 }
 
 function receive(source, samples) {
-	if (source !== device || !recording) return;
+	if (source !== device) return;
+	for (const { instance } of panels.values()) instance.samples?.(samples.current, device.capabilities.sampleRate);
+	if (!measuring) return;
 	const { current, logic } = decimator.push(samples.current, samples.logic);
 	if (!current.length) return;
 	const room = MAX_SAMPLES - recording.length;
@@ -232,7 +282,7 @@ function receive(source, samples) {
 	trigger.advance();
 	chart.advance();
 	scheduleReadouts();
-	if (recording.length >= MAX_SAMPLES && device.state.sampling) {
+	if (recording.length >= MAX_SAMPLES && !switching) {
 		stop();
 		toast('The recording has reached its maximum length and was stopped. A lower sample rate allows longer recordings.', { level: 'warning' });
 	}
@@ -278,7 +328,7 @@ async function saveCsv(range) {
 
 async function loadFile(file) {
 	if (!file) return;
-	if (device?.state.sampling) return toast('Stop the measurement before opening a file.', { level: 'warning' });
+	if (measuring) return toast('Stop the measurement before opening a file.', { level: 'warning' });
 	if (recording?.length && !saved) {
 		const go = await dialog('Replace the current recording?', el('p', {}, 'It has not been saved as a file.'), [{ label: 'Cancel', value: false }, { label: 'Replace', value: true, primary: true }]);
 		if (!go) return;
@@ -320,7 +370,7 @@ function scheduleReadouts() {
 		renderReadouts();
 		// Analysing is more work than averaging, so it runs less often while live.
 		const now = performance.now();
-		if (!device?.state.sampling || now > panelsDue) {
+		if (!measuring || now > panelsDue) {
 			renderPanels();
 			panelsDue = performance.now() + Math.max(400, (performance.now() - now) * 8);
 		}
@@ -357,7 +407,8 @@ function renderReadouts() {
 
 function renderPanels() {
 	const overlays = [];
-	for (const { node, instance } of panels.values()) {
+	for (const { node, instance, live } of panels.values()) {
+		if (live) continue;
 		$('.waiting', node).hidden = !!recording?.length;
 		instance.body.hidden = !recording?.length;
 	}
@@ -369,7 +420,7 @@ function renderPanels() {
 			voltage: recording.meta.voltage,
 			chargeInAh: settings.get('chargeInAh'),
 		};
-		for (const { instance } of panels.values()) overlays.push(...(instance.update(ctx) ?? []));
+		for (const { instance } of panels.values()) overlays.push(...(instance.update?.(ctx) ?? []));
 	}
 	if (overlays.length || chart.overlays.length) {
 		chart.overlays = overlays;
@@ -384,9 +435,10 @@ function togglePanel(id, open = !panels.has(id)) {
 		const instance = type.create({ refresh: renderPanels });
 		const node = el('section', { class: 'panel' },
 			el('header', {}, el('h3', {}, type.title), el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => togglePanel(id, false) }, '×')),
-			el('p', { class: 'note waiting' }, 'Waiting for data.'), instance.body);
-		panels.set(id, { node, instance });
-		$('#panels').append(node);
+			type.live ? null : el('p', { class: 'note waiting' }, 'Waiting for data.'), instance.body);
+		panels.set(id, { node, instance, live: !!type.live });
+		if (type.live) $('#panels').prepend(node);
+		else $('#panels').append(node);
 	} else if (!open && panels.has(id)) {
 		panels.get(id).node.remove();
 		panels.delete(id);
@@ -394,6 +446,7 @@ function togglePanel(id, open = !panels.has(id)) {
 	$('#panels').hidden = panels.size === 0;
 	settings.set('panels', [...panels.keys()]);
 	renderPanels();
+	syncSampling();
 }
 
 // ---- rendering ---------------------------------------------------------------
@@ -424,11 +477,11 @@ function renderDevice() {
 		modes.dataset.list = key;
 		modes.replaceChildren(...list.map((mode) => el('button', {
 			type: 'button', title: mode.label, dataset: { mode: mode.id },
-			onclick: () => { settings.set('mode', mode.id); command((d) => d.setMode(mode.id)); renderDevice(); },
+			onclick: () => setMode(mode.id),
 		}, mode.label.replace(' meter', ''))));
 	}
 	for (const button of modes.children) {
-		button.disabled = !!state?.sampling;
+		button.disabled = measuring;
 		pressed(button, button.dataset.mode === activeMode);
 	}
 
@@ -444,20 +497,23 @@ function renderDevice() {
 	$('#lampOutput').className = `lamp${unknown ? ' busy' : state?.power ? ' hot' : ''}`;
 	output.title = unknown ? 'The output was on when you left. The instrument cannot tell whether it still is.' : '';
 
+	$('#emptyText').textContent = device ? 'Connected. Press Start to record.' : 'Connect a PPK2 over USB, or look around with simulated data.';
+	$('#emptyChoices').hidden = $('#emptyNote').hidden = !!device;
+
 	const run = $('#run');
 	run.disabled = !device;
-	run.classList.toggle('running', !!state?.sampling);
-	$('#runLabel').textContent = state?.sampling ? 'Stop' : 'Start';
+	run.classList.toggle('running', measuring);
+	$('#runLabel').textContent = measuring ? 'Stop' : 'Start';
 
 	$('#status').textContent = device
-		? `${device.info.name}${device.info.simulated ? ' (simulated)' : ''}: ${state.sampling ? 'measuring' : 'ready'}`
+		? `${device.info.name}${device.info.simulated ? ' (simulated)' : ''}: ${measuring ? 'recording' : state.sampling ? 'live, not recording' : 'ready'}`
 		: recording?.length ? 'Not connected, showing the last recording' : 'Not connected';
 }
 
 function renderAll() {
 	renderDevice();
 	$('#empty').hidden = !!recording;
-	$('#marker').disabled = !recording?.length && !device?.state.sampling;
+	$('#marker').disabled = !recording?.length && !measuring;
 	pressed($('#live'), chart.follow);
 	scheduleReadouts();
 }
@@ -495,7 +551,7 @@ function connectMenu() {
 
 function fileMenu() {
 	const none = !recording?.length;
-	const busy = !!device?.state.sampling;
+	const busy = measuring;
 	const all = none ? null : { from: 0, to: recording.length };
 	const visible = none ? null : { from: Math.max(0, Math.floor(chart.view.from)), to: Math.min(recording.length, Math.ceil(chart.view.to)) };
 	const size = (range) => (range ? `about ${bytes(estimateCsvSize(range.to - range.from))}` : undefined);
@@ -566,7 +622,7 @@ function addMarker() {
 	if (!recording) return;
 	// Continue after the highest number, so that deleting never causes duplicates.
 	const highest = Math.max(0, ...recording.events.map((e) => Number(/^M(\d+)$/.exec(e.label)?.[1] ?? 0)));
-	recording.addEvent('marker', `M${highest + 1}`, chart.selection && !device?.state.sampling ? chart.selection.from : recording.length);
+	recording.addEvent('marker', `M${highest + 1}`, chart.selection && !measuring ? chart.selection.from : recording.length);
 	markersChanged();
 }
 
@@ -624,7 +680,7 @@ function wire() {
 	$('#voltDown').addEventListener('click', () => stepVoltage(-1));
 	$('#output').addEventListener('click', toggleOutput);
 	$('#trigger').addEventListener('click', () => settings.set('triggerOn', !settings.get('triggerOn')));
-	$('#run').addEventListener('click', () => (device?.state.sampling ? stop() : start()));
+	$('#run').addEventListener('click', () => (measuring ? stop() : start()));
 
 	$('#fit').addEventListener('click', () => chart.fit());
 	$('#live').addEventListener('click', () => chart.setFollow(!chart.follow));
@@ -655,7 +711,7 @@ function wire() {
 	settings.on('chargeInAh', scheduleReadouts);
 	settings.on('spikeFilter', (on) => device?.setSpikeFilter(on));
 	settings.on('voltageLimit', (limit) => { if ((device?.state.voltage ?? settings.get('voltage')) > limit) setVoltage(limit); });
-	settings.on('sampleRate', () => { if (device?.state.sampling) toast('The new sample rate applies to the next recording.'); });
+	settings.on('sampleRate', () => { if (measuring) toast('The new sample rate applies to the next recording.'); });
 
 	$('#filePicker').addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; });
 	addEventListener('dragover', (e) => e.preventDefault());
@@ -686,11 +742,11 @@ function wire() {
 		action();
 	});
 
-	addEventListener('beforeunload', (e) => { if (device?.state.sampling && !device.info.simulated) e.preventDefault(); });
+	addEventListener('beforeunload', (e) => { if (measuring && !device?.info.simulated) e.preventDefault(); });
 	addEventListener('pagehide', () => { store.flush(); device?.close(); });
 	addEventListener('visibilitychange', async () => {
 		// The browser drops the wake lock whenever the page is hidden.
-		if (!document.hidden && device?.state.sampling) wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+		if (!document.hidden && measuring) wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
 	});
 	navigator.serial?.addEventListener('connect', () => { if (!device && !connecting) reconnectKnown(); });
 }

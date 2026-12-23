@@ -23,6 +23,7 @@ asking.
 - **Above base load:** what one activity costs on top of the base load
 - **Periodic events:** finds recurring events and measures period, jitter,
   length and charge, even if several kinds overlap
+- **DC meter:** the present current and its variance, also without a recording
 - **Trigger** on current or a logic channel: jump from one trigger point to the
   next and skip long sleep phases, keep the latest one in view, or stop after one
 - Live view, zoom and scroll with mouse, track pad and touch, overview of the

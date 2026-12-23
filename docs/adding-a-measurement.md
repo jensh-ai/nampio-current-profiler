@@ -28,6 +28,10 @@ measuring. The range is the selection if there is one, otherwise the window;
 and inputs only once: a button that is replaced while it is pressed gets no click. Call `host.refresh()` after an option of the panel has
 changed.
 
+A panel that shows the running signal instead of the recording sets `live` and
+implements `samples()` and `reset()`, see the DC meter. The instrument then
+measures as long as the panel is open.
+
 Useful methods of `Recording`:
 
 | Method | Result |

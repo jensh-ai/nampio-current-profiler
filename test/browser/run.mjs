@@ -412,6 +412,49 @@ const steps = {
 		await context.close();
 	},
 
+	async 'DC meter: measures without a recording'() {
+		const { context, page } = await open({}, { hardware: true });
+		const sent = (opcode) => page.evaluate((o) => window.__sent.filter((c) => c[0] === o).length, opcode);
+		const reading = () => text(page, '.panel .main .tile-value');
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("DC meter")');
+		assert.match(await reading(), /–/);
+		await page.click('#emptyConnect');
+		await page.waitForFunction(() => /\d/.test(document.querySelector('.panel .main .tile-value').textContent));
+		await page.click('#output');
+		await page.waitForTimeout(2500);
+		assert.match(await reading(), /[µm]A/);
+		assert.match(await text(page, '#status'), /not recording/);
+		assert.equal(await page.locator('#emptyConnect').isVisible(), false);
+		assert.equal(await text(page, '#runLabel'), 'Start');
+		assert.equal(await text(page, '#statusRight'), ''); // nothing was recorded
+		await page.screenshot({ path: `${OUT}meter.png` });
+		// Changing the mode works although the instrument is measuring
+		await page.click('#modes button:has-text("Ampere")', { delay: 100 });
+		await page.waitForSelector('#modes [data-mode="ampere"][aria-pressed="true"]');
+		await page.waitForTimeout(600);
+		assert.match(await reading(), /\d/);
+		// Recording starts and ends without interrupting the meter
+		const starts = await sent(0x06);
+		await page.click('#run');
+		await page.waitForTimeout(1200);
+		await page.click('#run');
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start');
+		assert.equal(await sent(0x06), starts);
+		await page.waitForTimeout(300); // the status line follows a moment later
+		const length = await text(page, '#statusRight');
+		assert.ok(length && !length.includes('lost'));
+		await page.waitForTimeout(500);
+		assert.equal(await text(page, '#statusRight'), length);
+		// Closing the meter stops the instrument
+		const stops = await sent(0x07);
+		await page.click('.panel header button');
+		await page.waitForTimeout(300);
+		assert.equal(await sent(0x07), stops + 1);
+		assert.match(await text(page, '#status'), /ready/);
+		await context.close();
+	},
+
 	async 'logarithmic axis: zero gets its own strip'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');
