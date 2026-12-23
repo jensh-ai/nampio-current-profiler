@@ -22,7 +22,7 @@ asking.
 - Average, maximum, minimum, charge and energy of the window and of a selection
 - **Above or below base load:** charge of a peak or a dip, height of a step
 - **Periodic events:** finds recurring events and measures period, jitter,
-  length and charge, even if several kinds overlap
+  length and charge, even if several kinds overlap.
   The threshold is found automatically or dragged in the chart.
 - **DC meter:** the present current and its variance, also without a recording
 - **Trigger** on current or a logic channel: jump from one trigger point to the
