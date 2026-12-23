@@ -46,6 +46,10 @@ contain a crossing. Trigger points are not stored; they are found again when a
 recording is opened or a setting changes. `src/ui/trigger-bar.js` moves the
 window to them. The trigger does not limit what is recorded.
 
+While following, the window goes to a trigger point as soon as it is found and
+then fills with the samples that arrive. The next jump waits until the window is
+full, like the sweep of an oscilloscope.
+
 ## Persistence
 
 Every two seconds the new part of the recording goes to IndexedDB. Only the

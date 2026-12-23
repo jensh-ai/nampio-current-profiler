@@ -7,7 +7,7 @@ import { $, el, toast } from './dom.js';
 
 // A trigger point is shown this far from the left edge of the window.
 const POSITION = 0.2;
-const FOLLOW_INTERVAL_MS = 300;
+const FOLLOW_INTERVAL_MS = 300; // hold short windows, otherwise they flicker
 const LEVEL_MIN = 1e-7;
 const LEVEL_MAX = 1;
 
@@ -21,7 +21,7 @@ export class TriggerBar {
 	#current = -1; // index of the point that was jumped to
 	#jumpView = null; // view after the jump; any other view ends "current"
 	#armedAt = 0; // single mode: first sample that may trigger
-	#shown = { from: 0, at: -Infinity };
+	#shown = null; // while following: { point, at: time of the jump }
 	#onSingle;
 	#rescanTimer = null;
 
@@ -31,7 +31,7 @@ export class TriggerBar {
 		this.#chart = chart;
 		this.#onSingle = onSingle;
 		this.#build();
-		chart.liveView = () => this.#liveView();
+		chart.liveView = (span) => this.#liveView(span);
 		chart.on('triggerlevel', (level) => this.#setLevel(level));
 		chart.on('view', () => this.#renderPosition());
 		for (const key of SETTINGS) settings.on(key, () => this.#rescanSoon());
@@ -149,6 +149,7 @@ export class TriggerBar {
 	#rescan() {
 		const get = (key) => this.#settings.get(key);
 		this.#current = -1;
+		this.#shown = null;
 		this.#scanner = get('triggerOn') && this.#recording
 			? new TriggerScanner(this.#recording, { source: get('triggerSource'), edge: get('triggerEdge'), level: get('triggerLevel'), quiet: get('triggerQuiet') })
 			: null;
@@ -197,18 +198,26 @@ export class TriggerBar {
 		return points[upperBound(points, index - 1)];
 	}
 
-	/** Start of the window while following; undefined for the live edge. */
-	#liveView() {
-		if (!this.#scanner || this.#settings.get('triggerMode') !== 'follow') return undefined;
-		const points = this.#scanner.points;
-		// The latest trigger whose window is completely recorded
-		const k = upperBound(points, this.#recording.length - (1 - POSITION) * this.#chart.span) - 1;
-		if (k < 0) return undefined;
+	/**
+	 * Start of the window while following; undefined for the live edge. The
+	 * window goes to a trigger point at once and then fills with the samples
+	 * that arrive. Like on an oscilloscope the next trigger has to wait until the
+	 * window is full, otherwise frequent triggers would never show a complete one.
+	 */
+	#liveView(span) {
+		const mode = this.#settings.get('triggerMode');
+		if (!this.#scanner || mode === 'mark') return undefined;
+		const start = (point) => point - POSITION * span;
+		if (mode === 'single') {
+			const hit = this.#firstSince(this.#armedAt);
+			return hit === undefined ? undefined : start(hit);
+		}
+		const latest = this.#scanner.points.at(-1);
+		if (latest === undefined) return undefined;
 		const now = performance.now();
-		const from = points[k] - POSITION * this.#chart.span;
-		// Hold each picture for a moment, otherwise frequent triggers flicker.
-		if (now - this.#shown.at < FOLLOW_INTERVAL_MS && this.#shown.recording === this.#recording && this.#shown.span === this.#chart.span) return this.#shown.from;
-		this.#shown = { from, at: now, recording: this.#recording, span: this.#chart.span };
-		return from;
+		if (this.#shown === null || (latest >= this.#shown.point + (1 - POSITION) * span && now - this.#shown.at >= FOLLOW_INTERVAL_MS)) {
+			this.#shown = { point: latest, at: now };
+		}
+		return start(this.#shown.point);
 	}
 }

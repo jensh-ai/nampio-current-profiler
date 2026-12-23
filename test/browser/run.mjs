@@ -297,9 +297,22 @@ const steps = {
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'follow');
 		await page.click('#run');
 		await page.click('.dialog button:has-text("Replace")');
+		await page.click('.spans button:text-is("1 s")');
 		await page.waitForTimeout(2500);
+		// It jumps when the trigger comes and then fills: the measured time in the
+		// window starts near 0.2 s and grows to the full second.
+		const seen = [];
+		for (let i = 0; i < 40; i++) {
+			const [, number, unit] = (await text(page, '#readWindow .tiles')).match(/Time\s+([\d.]+)\s+(m?s)/);
+			seen.push(unit === 's' ? Number(number) : Number(number) / 1000);
+			if (seen.at(-1) > 0.4 && seen.at(-1) < 0.7) await page.screenshot({ path: `${OUT}trigger-follow.png` });
+			await page.waitForTimeout(60);
+		}
+		assert.ok(Math.min(...seen) < 0.5 && Math.max(...seen) > 0.95, seen.join(' '));
+		// Never back within one window
+		const falls = seen.filter((v, i) => i && v < seen[i - 1]);
+		assert.ok(falls.length >= 1 && falls.length <= 4 && falls.every((v) => v < 0.55), seen.join(' '));
 		assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true');
-		await page.screenshot({ path: `${OUT}trigger-follow.png` });
 		await context.close();
 	},
 

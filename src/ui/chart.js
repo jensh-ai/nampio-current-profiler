@@ -31,7 +31,7 @@ export class Chart extends Emitter {
 	channels = 0; // bit mask of visible logic channels
 	overlays = []; // see #drawOverlay
 	trigger = null; // { points: sample indices, current, level }
-	liveView = null; // () => first sample to show while following, or undefined
+	liveView = null; // (span) => first sample to show while following, or undefined
 	#canvas;
 	#minimap;
 	#ctx;
@@ -85,7 +85,7 @@ export class Chart extends Emitter {
 
 	/** New samples have arrived. */
 	advance() {
-		if (this.follow && this.recording) this.#place(this.liveView?.() ?? Math.max(this.span, this.recording.length) - this.span, this.span);
+		if (this.follow && this.recording) this.#placeLive(this.span);
 		this.redraw();
 	}
 
@@ -105,7 +105,7 @@ export class Chart extends Emitter {
 	/** Change the visible time, keeping the live edge or the centre in place. */
 	setSpan(span) {
 		if (this.follow) {
-			this.#place(Math.max(0, (this.recording?.length ?? 0) - span), span);
+			this.#placeLive(span);
 			this.redraw();
 		} else {
 			const centre = (this.view.from + this.view.to) / 2;
@@ -172,11 +172,21 @@ export class Chart extends Emitter {
 
 	#limitSpan(span) { return Math.min(this.maxSpan, Math.max(MIN_SPAN, span)); }
 
-	#place(from, span) {
+	#placeLive(span) {
 		span = this.#limitSpan(span);
 		const length = this.recording?.length ?? 0;
-		// Never scroll the data out of sight.
-		from = Math.max(0, Math.min(from, Math.max(0, length - span)));
+		const from = this.liveView?.(span);
+		if (from === undefined) this.#place(length - span, span);
+		else this.#place(from, span, true);
+	}
+
+	/** With `ahead` the window may reach beyond the data, which are still to come. */
+	#place(from, span, ahead = false) {
+		span = this.#limitSpan(span);
+		const length = this.recording?.length ?? 0;
+		// Never scroll the data out of sight. A window that is ahead already may
+		// stay where it is, so that leaving the live view does not make it jump.
+		from = Math.max(0, Math.min(from, ahead ? length : Math.max(length - span, Math.min(length, this.view.from))));
 		if (from === this.view.from && from + span === this.view.to) return;
 		this.view = { from, to: from + span };
 		this.emit('view', this.view);
