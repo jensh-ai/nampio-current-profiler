@@ -687,8 +687,9 @@ export class Chart extends Emitter {
 		const markers = [];
 		const facts = [];
 		for (const event of [...this.recording.events].sort((a, b) => a.index - b.index)) {
-			const x = Math.round(this.#toX(event.index)) + 0.5;
-			if (x < plot.left - 200 || x > plot.left + plot.width) continue;
+			if (event.index > this.view.to) continue;
+			const x = Math.min(Math.round(this.#toX(event.index)), plot.left + plot.width - 1) + 0.5;
+			if (x < plot.left - 200) continue;
 			(event.type === 'marker' ? markers : facts).push({ event, x });
 		}
 		const taken = [];
@@ -697,18 +698,22 @@ export class Chart extends Emitter {
 			ctx.setLineDash([3, 3]);
 			line(ctx, x, 2, x, plot.top + plot.height);
 			ctx.setLineDash([]);
+			const width = ctx.measureText(event.label).width + 8;
+			// To the left of the line where the plot ends, e.g. for the last sample
+			const start = x + width > plot.left + plot.width ? x - width : x;
+			let left = x - 3;
 			let right = x + 6;
-			if (x > free) {
-				const width = ctx.measureText(event.label).width;
-				right = x + width + 8;
-				free = right + 2;
-				ctx.fillRect(x, 0, width + 8, TOP - 1);
+			if (start > free) {
+				left = Math.min(left, start);
+				right = Math.max(right, start + width);
+				free = start + width + 2;
+				ctx.fillRect(start, 0, width, TOP - 1);
 				ctx.fillStyle = this.#colors.screen;
-				ctx.fillText(event.label, x + 4, 2);
+				ctx.fillText(event.label, start + 4, 2);
 				ctx.fillStyle = this.#colors.event;
 			}
-			taken.push({ left: x - 3, right });
-			this.#flags.push({ event, left: x - 3, right });
+			taken.push({ left, right });
+			this.#flags.push({ event, left, right });
 		}
 
 		const cursor = this.#gesture ? null : this.#cursor;

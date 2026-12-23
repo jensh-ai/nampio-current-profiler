@@ -492,7 +492,7 @@ function togglePanel(id, open = !panels.has(id)) {
 		const type = MEASUREMENTS.find((m) => m.id === id);
 		if (!type) return;
 		const heading = el('h3', {}, type.title);
-		const instance = type.create({ refresh: () => renderPanels(id), setTitle: (text) => { heading.textContent = text; } });
+		const instance = type.create({ refresh: () => renderPanels(id), supply: () => device?.state ?? null, setTitle: (text) => { heading.textContent = text; } });
 		const node = el('section', { class: 'panel' },
 			el('header', {}, heading,
 				type.large ? el('button', { type: 'button', class: 'enlarge', title: 'Larger', 'aria-label': `Enlarge ${type.title}`, 'aria-pressed': 'false', onclick: (e) => {
@@ -687,9 +687,14 @@ function applyTheme() {
 
 function addMarker() {
 	if (!recording) return;
+	const index = chart.selection && !measuring ? chart.selection.from : recording.length;
+	// Pressing again must not stack markers. While measuring the place moves on,
+	// so there a double click counts as one.
+	const near = measuring ? 0.2 * recording.sampleRate : 0;
+	if (recording.events.some((e) => e.type === 'marker' && Math.abs(e.index - index) <= near)) return;
 	// Continue after the highest number, so that deleting never causes duplicates.
 	const highest = Math.max(0, ...recording.events.map((e) => Number(/^M(\d+)$/.exec(e.label)?.[1] ?? 0)));
-	recording.addEvent('marker', `M${highest + 1}`, chart.selection && !measuring ? chart.selection.from : recording.length);
+	recording.addEvent('marker', `M${highest + 1}`, index);
 	markersChanged();
 }
 
@@ -797,7 +802,7 @@ function wire() {
 			'-': () => chart.zoom(1.25),
 			0: () => chart.fit(),
 			l: () => chart.setFollow(true),
-			m: addMarker,
+			m: () => { if (!e.repeat) addMarker(); },
 			f: () => toggleFullscreen($('#workspace')),
 			o: () => { if (device) toggleOutput(); },
 			t: () => settings.set('triggerOn', !settings.get('triggerOn')),

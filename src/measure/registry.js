@@ -17,7 +17,8 @@
 //     reset()                       the signal has ended or changed
 // }
 // host.refresh() asks for an update of this panel, e.g. after an option was changed;
-// host.setTitle(text) changes the heading of the panel.
+// host.setTitle(text) changes the heading of the panel; host.supply() is
+// { power, voltage } of the instrument, or null without one.
 // ctx: { recording, from, to, source: 'selection' | 'window', chargeInAh }
 import { chargeParts, duration, durationParts, si, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
@@ -255,11 +256,17 @@ const METER_READING = 0.1; // seconds averaged for the large number
 const METER_WINDOW = 2; // seconds for deviation, minimum and maximum
 const METER_INTERVAL_MS = 200;
 
-function meterPanel() {
+function meterPanel(host) {
 	let stats = null;
 	let rate = 0;
 	let due = 0;
 	const body = el('div', { class: 'tiles' });
+	const supply = () => {
+		const state = host.supply();
+		if (!state) return { number: '–', unit: 'V' };
+		if (state.power === false) return { number: 'off', unit: '' };
+		return { number: state.voltage.toFixed(2), unit: state.power ? 'V' : 'V, on or off?' };
+	};
 	const show = () => {
 		const now = stats?.read(METER_READING);
 		const s = stats?.read(METER_WINDOW);
@@ -268,6 +275,7 @@ function meterPanel() {
 		const window = `Of all samples in the last ${METER_WINDOW} s`;
 		body.replaceChildren(
 			tile('DC current', current(now?.mean), { main: true, title: `Average of the last ${METER_READING * 1000} ms` }),
+			tile('Voltage', supply(), { title: 'As set, the instrument does not measure it' }),
 			tile('Std. deviation, 2 s', deviation, { title: window }),
 			tile('Min, 2 s', current(s?.min), { title: window }),
 			tile('Max, 2 s', current(s?.max), { title: window }));

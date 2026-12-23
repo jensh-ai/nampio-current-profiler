@@ -530,6 +530,7 @@ const steps = {
 		await page.click('#emptyDemo');
 		await page.waitForTimeout(1500);
 		await page.keyboard.press('m');
+		await page.keyboard.press('m'); // counts as one
 		await page.waitForTimeout(700);
 		await page.keyboard.press('m');
 		await page.waitForTimeout(500);
@@ -547,6 +548,15 @@ const steps = {
 		};
 		const before = await markers();
 		assert.deepEqual(before.list.map((e) => e.label), ['M1', 'M2']);
+		// At rest the place is the end of the recording: only the first one counts
+		for (let i = 0; i < 4; i++) await page.click('#marker');
+		const more = await markers();
+		assert.deepEqual(more.list.map((e) => e.label), ['M1', 'M2', 'M3']);
+		await page.screenshot({ path: `${OUT}marker-end.png` });
+		// Its flag is to the left, because there is no room to the right
+		const canvas = await page.locator('#chart').boundingBox();
+		await page.mouse.click(canvas.x + canvas.width - 20, canvas.y + 8);
+		await page.click('.dialog button:has-text("Delete")');
 		const box = await page.locator('#chart').boundingBox();
 		const plot = box.width - 72;
 		const x = (index) => box.x + 62 + (index / before.samples) * plot;
@@ -592,6 +602,10 @@ const steps = {
 		assert.equal(await text(page, '#runLabel'), 'Start');
 		assert.equal(await text(page, '#statusRight'), ''); // nothing was recorded
 		await page.screenshot({ path: `${OUT}meter.png` });
+		const tiles = await page.locator('.panel .tile').evaluateAll((nodes) => nodes.map((n) => ({ text: n.innerText.replace(/\s+/g, ' '), y: n.getBoundingClientRect().y })));
+		const named = (name) => tiles.find((t) => t.text.startsWith(name));
+		assert.equal(named('Voltage').text, 'Voltage 3.00 V');
+		assert.equal(named('Min').y, named('Max').y); // side by side
 		// Changing the mode works although the instrument is measuring
 		await page.click('#modes button:has-text("Ampere")', { delay: 100 });
 		await page.waitForSelector('#modes [data-mode="ampere"][aria-pressed="true"]');
