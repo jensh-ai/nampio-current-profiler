@@ -567,6 +567,7 @@ const steps = {
 		await page.click('.toast button:has-text("New recording")');
 		await page.click('.dialog button:text-is("Discard")');
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
+		assert.equal(await page.locator('#imprint').isVisible(), true);
 		await page.click('#help');
 		await page.waitForSelector('.dialog:has-text("Source code")');
 		await context.close();
