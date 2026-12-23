@@ -12,6 +12,7 @@ const RIGHT = 10;
 const TOP = 16;
 const BOTTOM = 24;
 const LANE = 15;
+const HATCH = 8; // distance of the lines in hatched areas
 const MIN_SPAN = 20; // samples
 const MAX_LIVE_SPAN = 600; // seconds
 export const LOG_FLOOR = 1e-7; // ampere, lower end of the logarithmic axis
@@ -387,6 +388,7 @@ export class Chart extends Emitter {
 	 * Overlays of the measurement panels:
 	 *   { type: 'line', points: [{ index, value }] }
 	 *   { type: 'level', value, label }
+	 *   { type: 'areas', areas: [{ from, to, baseFrom, baseTo, levelFrom, levelTo }] }
 	 *   { type: 'spans', spans: [{ from, to, group }] }
 	 */
 	#drawOverlay(ctx, plot, overlay) {
@@ -397,6 +399,8 @@ export class Chart extends Emitter {
 			ctx.beginPath();
 			overlay.points.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](this.#toX(p.index), this.#toY(p.value)));
 			ctx.stroke();
+		} else if (overlay.type === 'areas') {
+			this.#drawAreas(ctx, plot, overlay.areas);
 		} else if (overlay.type === 'level') {
 			const y = this.#toY(overlay.value);
 			if (y > plot.top && y < plot.top + plot.height) {
@@ -472,6 +476,37 @@ export class Chart extends Emitter {
 	#onLevelHandle(p, pointerType) {
 		const y = this.#levelY(this.#plot);
 		return y !== null && p.x < LEFT + 4 && Math.abs(p.y - y) < (pointerType === 'mouse' ? 9 : 22);
+	}
+
+	// Hatched areas between a base line and a level, with a solid line at the level.
+	#drawAreas(ctx, plot, areas) {
+		const shapes = new Path2D();
+		const outline = new Path2D();
+		for (const a of areas) {
+			if (a.to < this.view.from || a.from > this.view.to) continue;
+			const x0 = this.#toX(a.from);
+			const x1 = Math.max(x0 + 1, this.#toX(a.to));
+			const corners = [[x0, a.baseFrom], [x0, a.levelFrom], [x1, a.levelTo], [x1, a.baseTo]].map(([x, v]) => [x, this.#toY(v)]);
+			for (const path of [shapes, outline]) corners.forEach(([x, y], k) => path[k ? 'lineTo' : 'moveTo'](x, y));
+			shapes.closePath();
+		}
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(plot.left, plot.top, plot.width, plot.height);
+		ctx.clip();
+		ctx.stroke(outline);
+		ctx.globalAlpha = 0.12;
+		ctx.fill(shapes);
+		ctx.clip(shapes);
+		ctx.globalAlpha = 0.45;
+		ctx.lineWidth = 1;
+		ctx.beginPath();
+		for (let d = 0; d < plot.width + plot.height; d += HATCH) {
+			ctx.moveTo(plot.left + d, plot.top);
+			ctx.lineTo(plot.left + d - plot.height, plot.top + plot.height);
+		}
+		ctx.stroke();
+		ctx.restore();
 	}
 
 	// Markers have a filled flag, which can be dragged and clicked. Changes of

@@ -14,7 +14,8 @@
 //     samples(current, sampleRate)  every packet, at the full rate, in ampere
 //     reset()                       the signal has ended or changed
 // }
-// host.refresh() asks for an update, e.g. after an option was changed.
+// host.refresh() asks for an update, e.g. after an option was changed;
+// host.setTitle(text) changes the heading of the panel.
 // ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
 import { chargeParts, durationParts, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
@@ -32,9 +33,9 @@ const note = (text) => el('p', { class: 'note' }, text);
 
 function baseLoadPanel(host) {
 	let mode = 'auto';
-	let detected = 'peak';
-	let used = 'peak';
-	const other = () => (used === 'step' ? 'peak' : 'step');
+	let detected = 'pulse';
+	let used = 'pulse';
+	const other = () => (used === 'step' ? 'pulse' : 'step');
 	// The button must survive updates, see the note on rendering in main.js.
 	const button = el('button', { type: 'button', class: 'link', onclick: () => { mode = other() === detected ? 'auto' : other(); host.refresh(); } });
 	const message = note('');
@@ -44,6 +45,7 @@ function baseLoadPanel(host) {
 	const result = el('div', {}, values, warning, el('p', { class: 'note' }, reading, button));
 	const body = el('div', {}, message, result);
 	const say = (text) => {
+		if (text) host.setTitle('Above or below base load');
 		message.textContent = text;
 		message.hidden = !text;
 		result.hidden = !!text;
@@ -63,7 +65,10 @@ function baseLoadPanel(host) {
 			const current = (v) => siParts(v, 'A');
 			const charge = (v) => chargeParts(v, ctx.chargeInAh);
 			const signed = (v) => { const p = current(Math.abs(v)); return { ...p, number: (v < 0 ? '−' : '+') + p.number }; };
-			const tiles = r.mode === 'step'
+			const dip = r.shape === 'dip';
+			const side = dip ? 'below' : 'above';
+			host.setTitle({ step: 'Step of the load', dip: 'Below base load', peak: 'Above base load' }[r.shape]);
+			const tiles = r.kind === 'step'
 				? [
 					tile('Step', signed(r.jump), { main: true }),
 					tile('Before', current(r.before)),
@@ -71,21 +76,21 @@ function baseLoadPanel(host) {
 					tile('At', durationParts(r.at / ctx.recording.sampleRate)),
 				]
 				: [
-					tile('Charge above base', charge(r.extraCharge), { main: true }),
-					tile('Mean while active', current(r.activeMean), { title: 'Average above the base load while the activity lasts' }),
+					tile(`Charge ${side} base`, charge(r.extraCharge), { main: true }),
+					tile('Mean while active', current(r.activeMean), { title: `Average ${side} the base load while the ${r.shape} lasts` }),
 					tile('Active time', durationParts(r.activeSeconds)),
-					tile('Peak above base', current(r.peak)),
+					tile(dip ? 'Deepest below base' : 'Peak above base', current(r.peak)),
 					tile('Base load', current(r.base), { title: 'Interpolated between both ends of the selection' }),
 					tile('Total charge', charge(r.totalCharge)),
-					ctx.voltage ? tile('Energy above base', siParts(r.extraCharge * ctx.voltage, 'J')) : null,
+					ctx.voltage ? tile(`Energy ${side} base`, siParts(r.extraCharge * ctx.voltage, 'J')) : null,
 				];
-			({ mode: used, detected } = r);
+			({ kind: used, detected } = r);
 			say('');
 			values.replaceChildren(...tiles.filter(Boolean));
 			warning.hidden = !r.uneven;
-			reading.textContent = `Read as ${used} (${mode === 'auto' ? 'detected' : 'chosen'}). `;
+			reading.textContent = `Read as ${r.shape} (${mode === 'auto' ? 'detected' : 'chosen'}). `;
 			button.textContent = `Read as ${other()}`;
-			return [{ type: 'line', points: r.line }];
+			return [...(r.areas ? [{ type: 'areas', areas: r.areas }] : []), { type: 'line', points: r.line }];
 		},
 	};
 }
@@ -184,6 +189,6 @@ function meterPanel() {
 
 export const MEASUREMENTS = [
 	{ id: 'meter', title: 'DC meter', hint: 'Present current and its variance, also without a recording', live: true, create: meterPanel },
-	{ id: 'baseload', title: 'Above base load', hint: 'Cost of one activity on top of a base load', create: baseLoadPanel },
+	{ id: 'baseload', title: 'Above or below base load', hint: 'Charge of a peak or a dip, height of a step', create: baseLoadPanel },
 	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
 ];

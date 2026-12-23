@@ -44,4 +44,4 @@ Do not loop over all samples of a long range; reduce it with `bins()` first
 and refine where needed, as `periodic.js` does.
 
 Overlays: `{ type: 'line', points }`, `{ type: 'level', value, label }`,
-`{ type: 'spans', spans }`, see `#drawOverlay` in `src/ui/chart.js`.
+`{ type: 'spans', spans }`, `{ type: 'areas', areas }`, see `#drawOverlay` in `src/ui/chart.js`.

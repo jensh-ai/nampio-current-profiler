@@ -16,23 +16,47 @@ const wobble = (t) => 0.02 * Math.sin(t * 7919);
 test('a peak on a drifting base load', () => {
 	const r = synth(10, 10000, (t) => (5 + 0.1 * t) * 1e-3 + (t > 4 && t < 6 ? 20e-3 : 0));
 	const a = analyzeBaseLoad(r, 0, r.length);
-	assert.equal(a.mode, 'peak');
+	assert.equal(a.shape, 'peak');
 	close(a.extraCharge, 40e-3, 0.01);
 	close(a.activeSeconds, 2, 0.01);
 	close(a.activeMean, 20e-3, 0.01);
 	close(a.peak, 20e-3, 0.01);
 	close(a.base, 5.5e-3, 0.02);
 	assert.equal(a.uneven, false);
-	assert.equal(analyzeBaseLoad(r, 50000, r.length, 'peak').uneven, true); // starts inside the peak
+	assert.equal(analyzeBaseLoad(r, 50000, r.length, 'pulse').uneven, true); // starts inside the peak
+});
+
+test('a dip is a pulse below the base load', () => {
+	const r = synth(10, 10000, (t) => 30e-3 - (t > 4 && t < 6 ? 20e-3 : 0) - (t > 5 && t < 5.001 ? 5e-3 : 0));
+	const a = analyzeBaseLoad(r, 0, r.length);
+	assert.equal(a.shape, 'dip');
+	close(a.extraCharge, 40e-3, 0.01);
+	close(a.activeMean, 20e-3, 0.01);
+	close(a.activeSeconds, 2, 0.01);
+	close(a.peak, 25e-3, 0.01);
+	assert.equal(a.uneven, false);
+	assert.equal(a.areas.length, 1);
+	close(a.areas[0].levelFrom, 10e-3, 0.01);
+	close(a.areas[0].baseFrom, 30e-3, 0.01);
+	close(a.areas[0].from, 40000, 0.01);
+});
+
+test('every pulse gets its own area, together they hold the active charge', () => {
+	const r = synth(10, 10000, (t) => 1e-3 + (t > 1 && t < 9 && t % 1 < 0.25 ? 8e-3 : 0));
+	const a = analyzeBaseLoad(r, 0, r.length);
+	assert.equal(a.shape, 'peak');
+	assert.equal(a.areas.length, 8);
+	const charge = a.areas.reduce((sum, x) => sum + ((x.to - x.from) / 10000) * (x.levelFrom - x.baseFrom), 0);
+	close(charge, a.extraCharge, 0.01);
 });
 
 test('a step is recognised, even with an inrush spike', () => {
 	const r = synth(4, 10000, (t) => (t < 1.5 ? 2e-3 : 12e-3) + (t > 1.5 && t < 1.501 ? 0.3 : 0));
 	const a = analyzeBaseLoad(r, 0, r.length);
-	assert.equal(a.mode, 'step');
+	assert.equal(a.shape, 'step');
 	close(a.jump, 10e-3, 0.01);
 	close(a.at / 10000, 1.5, 0.01);
-	assert.equal(analyzeBaseLoad(r, 0, r.length, 'peak').mode, 'peak');
+	assert.equal(analyzeBaseLoad(r, 0, r.length, 'pulse').kind, 'pulse');
 	assert.equal(analyzeBaseLoad(r, 0, 3), null);
 });
 

@@ -1,20 +1,23 @@
 // Consumption on top of a base load, e.g. "what does this one activity cost?".
 //
-// The range is read either as a peak, which rises from a floor and returns to
-// it, or as a step between two levels. The floor of a peak is a straight line
-// between the levels at both ends of the range, so a drifting base load is
-// handled too. The levels are medians, which ignores noise and short spikes.
+// The range is read either as a pulse, which leaves the base load and returns
+// to it, or as a step between two levels. A pulse is a peak above the base load
+// or a dip below it. The base load of a pulse is a straight line between the
+// levels at both ends of the range, so drift is handled too. The levels are
+// medians, which ignores noise and short spikes.
 import { median, robustSigma } from './math.js';
 
 const MAX_BINS = 4000;
 const MIN_SAMPLES = 4;
+const MAX_AREAS = 500; // more pulses than this are not outlined
 
 /**
  * @param {Recording} recording
  * @param {number} from first sample
  * @param {number} to end of the range
- * @param {'auto'|'peak'|'step'} [mode]
- * @returns null if the range is too short
+ * @param {'auto'|'pulse'|'step'} [mode]
+ * @returns null if the range is too short, otherwise `kind` is 'pulse' or 'step'
+ *   and `shape` is 'peak', 'dip' or 'step'
  */
 export function analyzeBaseLoad(recording, from, to, mode = 'auto') {
 	from = Math.max(0, Math.round(from));
@@ -24,7 +27,7 @@ export function analyzeBaseLoad(recording, from, to, mode = 'auto') {
 	const bins = [];
 	for (let i = from; i < to; i += size) {
 		const s = recording.stats(i, Math.min(to, i + size));
-		if (s.count) bins.push({ mid: (s.from + s.to) / 2, width: s.to - s.from, mean: s.mean, max: s.max });
+		if (s.count) bins.push({ mid: (s.from + s.to) / 2, width: s.to - s.from, mean: s.mean, min: s.min, max: s.max });
 	}
 	if (bins.length < MIN_SAMPLES) return null;
 
@@ -35,63 +38,84 @@ export function analyzeBaseLoad(recording, from, to, mode = 'auto') {
 	const levelEnd = median(tail.map((b) => b.mean));
 	const detected = classify(bins, levelStart, levelEnd);
 	const used = mode === 'auto' ? detected : mode;
-	const common = { from, to, mode: used, detected, seconds: (to - from) / recording.sampleRate, lost: recording.stats(from, to).lost };
+	const common = { from, to, kind: used, detected, seconds: (to - from) / recording.sampleRate, lost: recording.stats(from, to).lost };
 	return used === 'step'
-		? { ...common, ...step(bins) }
-		: { ...common, ...peak(recording, from, to, bins, head, tail, levelStart, levelEnd) };
+		? { ...common, shape: 'step', ...step(bins) }
+		: { ...common, ...pulse(recording, from, to, bins, head, tail, levelStart, levelEnd) };
 }
 
-// A step ends at a clearly different level than it started, a peak returns.
+// A step ends at a clearly different level than it started, a pulse returns.
 function classify(bins, start, end) {
 	const low = Math.min(start, end);
 	const high = Math.max(start, end);
 	const over = Float64Array.from(bins, (b) => Math.max(0, b.mean - high, low - b.mean)).sort();
-	// Ignore the few highest bins: an inrush spike does not make a step a peak.
+	// Ignore the few highest bins: an inrush spike does not make a step a pulse.
 	const overshoot = over[Math.max(0, over.length - 1 - Math.max(2, Math.round(over.length * 0.02)))];
 	const difference = high - low;
-	return difference > 0.2 * high && difference > 0.5 * overshoot ? 'step' : 'peak';
+	return difference > 0.2 * high && difference > 0.5 * overshoot ? 'step' : 'pulse';
 }
 
-function peak(recording, from, to, bins, head, tail, levelStart, levelEnd) {
+function pulse(recording, from, to, bins, head, tail, levelStart, levelEnd) {
 	const center = (list) => (list[0].mid + list.at(-1).mid) / 2;
 	const t0 = center(head);
 	const t1 = center(tail);
 	const base = (i) => levelStart + (levelEnd - levelStart) * Math.min(1, Math.max(0, (i - t0) / (t1 - t0 || 1)));
 
 	const rate = recording.sampleRate;
+	const noise = robustSigma([...head, ...tail].map((b) => b.mean));
 	let baseCharge = 0;
-	let height = -Infinity;
+	let above = 0;
+	let below = 0;
 	for (const b of bins) {
 		baseCharge += (base(b.mid) * b.width) / rate;
-		height = Math.max(height, b.max - base(b.mid));
+		const d = b.mean - base(b.mid);
+		if (d > 4 * noise) above += d * b.width;
+		if (d < -4 * noise) below -= d * b.width;
 	}
-	const total = recording.stats(from, to);
-	// Active means clearly above the floor and above its noise.
-	const noise = robustSigma([...head, ...tail].map((b) => b.mean));
-	const meanHeight = Math.max(...bins.map((b) => b.mean - base(b.mid)));
-	const threshold = Math.max(0.1 * meanHeight, 4 * noise);
+	const sign = below > above ? -1 : 1;
+	// From here on, distances count in the direction of the pulse.
+	const distance = (b) => sign * (b.mean - base(b.mid));
+	const height = Math.max(...bins.map((b) => sign * ((sign > 0 ? b.max : b.min) - base(b.mid))));
+
+	// Active means clearly away from the base load and from its noise.
+	const threshold = Math.max(0.1 * Math.max(...bins.map(distance)), 4 * noise);
+	const runs = [];
 	let activeSamples = 0;
 	let activeCharge = 0;
+	let previous = false;
 	for (const b of bins) {
-		const above = b.mean - base(b.mid);
-		if (above <= threshold) continue;
-		activeSamples += b.width;
-		activeCharge += (above * b.width) / rate;
+		const active = distance(b) > threshold;
+		if (active) {
+			activeSamples += b.width;
+			activeCharge += (distance(b) * b.width) / rate;
+			if (previous) runs.at(-1).to = b.mid + b.width / 2;
+			else runs.push({ from: b.mid - b.width / 2, to: b.mid + b.width / 2 });
+		}
+		previous = active;
 	}
 	const activeSeconds = activeSamples / rate;
-	const extraCharge = total.charge - (baseCharge * (to - from)) / bins.reduce((n, b) => n + b.width, 0);
+	const activeMean = activeSeconds > 0 ? activeCharge / activeSeconds : NaN;
+	const total = recording.stats(from, to);
+	const extraCharge = sign * (total.charge - (baseCharge * (to - from)) / bins.reduce((n, b) => n + b.width, 0));
 	return {
+		shape: sign > 0 ? 'peak' : 'dip',
 		// The straight line between the ends only makes sense for similar levels
 		uneven: extraCharge < 0 || Math.abs(levelEnd - levelStart) > 0.3 * height,
 		baseStart: levelStart,
 		baseEnd: levelEnd,
 		base: (levelStart + levelEnd) / 2,
 		totalCharge: total.charge,
-		extraCharge,
+		extraCharge, // positive in the direction of the pulse, like the following
 		peak: height,
 		activeSeconds,
-		activeMean: activeSeconds > 0 ? activeCharge / activeSeconds : NaN,
+		activeMean,
 		line: [{ index: from, value: base(from) }, { index: t0, value: levelStart }, { index: t1, value: levelEnd }, { index: to, value: base(to) }],
+		// Rectangles with the mean height; together they have the active charge.
+		areas: runs.length > MAX_AREAS ? [] : runs.map((r) => ({
+			from: r.from, to: r.to,
+			baseFrom: base(r.from), baseTo: base(r.to),
+			levelFrom: base(r.from) + sign * activeMean, levelTo: base(r.to) + sign * activeMean,
+		})),
 	};
 }
 

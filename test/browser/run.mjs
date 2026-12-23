@@ -109,9 +109,9 @@ const steps = {
 		await page.keyboard.up('Shift');
 		await page.waitForSelector('#readSelection.active');
 		await page.click('#measureMenu');
-		await page.click('.menu-item:has-text("Above base load")');
+		await page.click('.menu-item:has-text("Above or below")');
 		await page.waitForTimeout(500);
-		assert.match(await text(page, '#panels'), /Charge above base|Step/);
+		assert.match(await text(page, '#panels'), /Charge (above|below) base|Step/);
 		await page.screenshot({ path: `${OUT}demo-selection.png` });
 
 		// Export and import both formats, then reload
@@ -349,7 +349,7 @@ const steps = {
 		await page.mouse.up();
 		await page.keyboard.up('Shift');
 		await page.click('#measureMenu');
-		await page.click('.menu-item:has-text("Above base load")');
+		await page.click('.menu-item:has-text("Above or below")');
 		await page.waitForSelector('.panel button.link:visible');
 		const reading = await text(page, '.panel button.link');
 		await page.click('.panel button.link', slowly);
@@ -452,6 +452,35 @@ const steps = {
 		await page.waitForTimeout(300);
 		assert.equal(await sent(0x07), stops + 1);
 		assert.match(await text(page, '#status'), /ready/);
+		await context.close();
+	},
+
+	async 'base load: peak and dip are outlined'() {
+		const { context, page } = await open();
+		// A recording with one peak and one dip, on a noisy base load
+		const { Recording } = await import('../../src/core/recording.js');
+		const { exportNampio } = await import('../../src/io/nampio.js');
+		const recording = new Recording({ sampleRate: 10000, startTime: 0, voltage: 3 });
+		const n = 60000;
+		recording.append(Float32Array.from({ length: n }, (_, i) => 12e-3 + (i > 12000 && i < 20000 ? 9e-3 : i > 38000 && i < 48000 ? -7e-3 : 0) + 0.4e-3 * Math.sin(i * 1.3) * Math.sin(i * 0.017)), new Uint8Array(n));
+		await page.setInputFiles('#filePicker', { name: 'pulses.nampio', mimeType: 'application/zip', buffer: Buffer.from(await (await exportNampio(recording)).arrayBuffer()) });
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Above or below")');
+		const box = await page.locator('#chart').boundingBox();
+		const x = (index) => box.x + 62 + (index / n) * (box.width - 72);
+		for (const [name, from, to, charge] of [['Above', 6000, 27000, 7.2], ['Below', 31000, 55000, 7]]) {
+			await page.keyboard.down('Shift');
+			await page.mouse.move(x(from), box.y + 60);
+			await page.mouse.down();
+			await page.mouse.move(x(to), box.y + 60, { steps: 5 });
+			await page.mouse.up();
+			await page.keyboard.up('Shift');
+			await page.waitForTimeout(400);
+			assert.equal(await text(page, '.panel h3'), `${name} base load`);
+			const shown = await text(page, '.panel .main .tile-value');
+			assert.ok(shown.endsWith('mC') && Math.abs(parseFloat(shown) / charge - 1) < 0.01, shown);
+			await page.screenshot({ path: `${OUT}pulse-${name.toLowerCase()}.png` });
+		}
 		await context.close();
 	},
 

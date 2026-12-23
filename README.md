@@ -20,7 +20,7 @@ asking.
 - Source meter and ampere meter, voltage, output switch
 - 100,000 samples per second, eight logic channels, lost samples are shown
 - Average, maximum, minimum, charge and energy of the window and of a selection
-- **Above base load:** what one activity costs on top of the base load
+- **Above or below base load:** charge of a peak or a dip, height of a step
 - **Periodic events:** finds recurring events and measures period, jitter,
   length and charge, even if several kinds overlap
 - **DC meter:** the present current and its variance, also without a recording

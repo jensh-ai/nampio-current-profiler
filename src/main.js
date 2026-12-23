@@ -432,9 +432,10 @@ function togglePanel(id, open = !panels.has(id)) {
 	if (open && !panels.has(id)) {
 		const type = MEASUREMENTS.find((m) => m.id === id);
 		if (!type) return;
-		const instance = type.create({ refresh: renderPanels });
+		const heading = el('h3', {}, type.title);
+		const instance = type.create({ refresh: renderPanels, setTitle: (text) => { heading.textContent = text; } });
 		const node = el('section', { class: 'panel' },
-			el('header', {}, el('h3', {}, type.title), el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => togglePanel(id, false) }, '×')),
+			el('header', {}, heading, el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => togglePanel(id, false) }, '×')),
 			type.live ? null : el('p', { class: 'note waiting' }, 'Waiting for data.'), instance.body);
 		panels.set(id, { node, instance, live: !!type.live });
 		if (type.live) $('#panels').prepend(node);
