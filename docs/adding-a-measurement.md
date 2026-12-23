@@ -24,7 +24,8 @@ function examplePanel(host) {
 
 `update()` runs whenever the range changes and about twice per second while
 measuring. The range is the selection if there is one, otherwise the window;
-`source` tells which. Call `host.refresh()` after an option of the panel has
+`source` tells which. Values may be replaced on every update, but create buttons
+and inputs only once: a button that is replaced while it is pressed gets no click. Call `host.refresh()` after an option of the panel has
 changed.
 
 Useful methods of `Recording`:

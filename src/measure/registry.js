@@ -25,17 +25,32 @@ const note = (text) => el('p', { class: 'note' }, text);
 
 function baseLoadPanel(host) {
 	let mode = 'auto';
-	const body = el('div');
+	let detected = 'peak';
+	let used = 'peak';
+	const other = () => (used === 'step' ? 'peak' : 'step');
+	// The button must survive updates, see the note on rendering in main.js.
+	const button = el('button', { type: 'button', class: 'link', onclick: () => { mode = other() === detected ? 'auto' : other(); host.refresh(); } });
+	const message = note('');
+	const values = el('div', { class: 'tiles' });
+	const warning = el('p', { class: 'note warn' }, 'The range starts and ends at very different levels, so the base load is a guess. Move the edges to a quiet part before and after the activity.');
+	const reading = el('span');
+	const result = el('div', {}, values, warning, el('p', { class: 'note' }, reading, button));
+	const body = el('div', {}, message, result);
+	const say = (text) => {
+		message.textContent = text;
+		message.hidden = !text;
+		result.hidden = !!text;
+	};
 	return {
 		body,
 		update(ctx) {
 			if (ctx.source !== 'selection') {
-				body.replaceChildren(note('Select a range that starts and ends on the base load: hold Shift and drag, or touch, hold and drag.'));
+				say('Select a range that starts and ends on the base load: hold Shift and drag, or touch, hold and drag.');
 				return [];
 			}
 			const r = analyzeBaseLoad(ctx.recording, ctx.from, ctx.to, mode);
 			if (!r) {
-				body.replaceChildren(note('The range is too short.'));
+				say('The range is too short.');
 				return [];
 			}
 			const current = (v) => siParts(v, 'A');
@@ -57,14 +72,12 @@ function baseLoadPanel(host) {
 					tile('Total charge', charge(r.totalCharge)),
 					ctx.voltage ? tile('Energy above base', siParts(r.extraCharge * ctx.voltage, 'J')) : null,
 				];
-			const other = r.mode === 'step' ? 'peak' : 'step';
-			body.replaceChildren(...[
-				el('div', { class: 'tiles' }, tiles.filter(Boolean)),
-				r.uneven ? el('p', { class: 'note warn' }, 'The range starts and ends at very different levels, so the base load is a guess. Move the edges to a quiet part before and after the activity.') : null,
-				el('p', { class: 'note' },
-					`Read as ${r.mode} (${mode === 'auto' ? 'detected' : 'chosen'}). `,
-					el('button', { type: 'button', class: 'link', onclick: () => { mode = other === r.detected ? 'auto' : other; host.refresh(); } }, `Read as ${other}`)),
-			].filter(Boolean));
+			({ mode: used, detected } = r);
+			say('');
+			values.replaceChildren(...tiles.filter(Boolean));
+			warning.hidden = !r.uneven;
+			reading.textContent = `Read as ${used} (${mode === 'auto' ? 'detected' : 'chosen'}). `;
+			button.textContent = `Read as ${other()}`;
 			return [{ type: 'line', points: r.line }];
 		},
 	};

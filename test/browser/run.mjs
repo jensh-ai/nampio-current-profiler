@@ -326,6 +326,42 @@ const steps = {
 		}
 	},
 
+	async 'controls work while data is coming in'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(1500);
+		// A real click takes a while; the chart is redrawn several times meanwhile
+		const slowly = { delay: 150 };
+		const span = (label) => `.spans button:text-is("${label}")`;
+		const visible = () => page.evaluate(() => document.querySelector('#spans [aria-pressed="true"]')?.textContent);
+		for (const label of ['100 ms', '10 min', '1 min', '1 s', '10 ms', '10 s']) {
+			await page.click(span(label), slowly);
+			await page.waitForTimeout(300);
+			assert.equal(await visible(), label);
+			assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true', `${label} ended live mode`);
+			if (label === '100 ms') assert.match(await text(page, '#readWindow .tile:nth-child(4)'), /100\.0 ms/);
+		}
+		const box = await page.locator('#chart').boundingBox();
+		await page.keyboard.down('Shift');
+		await page.mouse.move(box.x + 75, box.y + 100);
+		await page.mouse.down();
+		await page.mouse.move(box.x + 200, box.y + 120, { steps: 5 });
+		await page.mouse.up();
+		await page.keyboard.up('Shift');
+		await page.click('#measureMenu');
+		await page.click('.menu-item:has-text("Above base load")');
+		await page.waitForSelector('.panel button.link:visible');
+		const reading = await text(page, '.panel button.link');
+		await page.click('.panel button.link', slowly);
+		await page.waitForTimeout(500);
+		assert.notEqual(await text(page, '.panel button.link'), reading);
+		await page.click('#readSelection button:text-is("Clear")', slowly);
+		await page.waitForTimeout(300);
+		assert.equal(await page.locator('#readSelection.active').count(), 0);
+		assert.equal(await text(page, '#runLabel'), 'Stop');
+		await context.close();
+	},
+
 	async 'logarithmic axis: zero gets its own strip'() {
 		const { context, page } = await open();
 		await page.click('#emptyDemo');

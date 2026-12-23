@@ -343,18 +343,12 @@ function statTiles(range) {
 
 function renderReadouts() {
 	$('#readWindow .tiles').replaceChildren(...statTiles(chart.view));
+	const active = !!chart.selection;
 	const selection = $('#readSelection');
-	selection.classList.toggle('active', !!chart.selection);
-	if (chart.selection) {
-		selection.replaceChildren(
-			el('h3', {}, 'Selection',
-				el('button', { type: 'button', class: 'link', onclick: () => chart.zoomToSelection() }, 'Zoom'),
-				el('button', { type: 'button', class: 'link', onclick: () => chart.setSelection(null) }, 'Clear')),
-			el('div', { class: 'tiles' }, statTiles(chart.selection)));
-	} else {
-		const touch = matchMedia('(pointer: coarse)').matches;
-		selection.replaceChildren(el('h3', {}, 'Selection'), el('p', { class: 'note' }, touch ? 'Touch, hold and drag on the chart to measure a range.' : 'Hold Shift and drag on the chart to measure a range.'));
-	}
+	selection.classList.toggle('active', active);
+	for (const button of selection.querySelectorAll('button')) button.hidden = !active;
+	$('.note', selection).hidden = active;
+	$('.tiles', selection).replaceChildren(...(active ? statTiles(chart.selection) : []));
 	const lost = recording?.length ? recording.stats(0, recording.length).lost : 0;
 	$('#statusRight').textContent = recording?.length
 		? `${duration(recording.duration)} · ${siParts(recording.sampleRate, 'S/s', 3).number} ${siParts(recording.sampleRate, 'S/s').unit}${lost ? ` · ${lost} lost` : ''}`
@@ -403,6 +397,10 @@ function togglePanel(id, open = !panels.has(id)) {
 }
 
 // ---- rendering ---------------------------------------------------------------
+//
+// These functions run many times per second while measuring. They must update
+// buttons and inputs in place and never recreate them: an element that is
+// replaced between pressing and releasing the pointer gets no click.
 
 function pressed(node, on) { node.setAttribute('aria-pressed', String(!!on)); }
 
@@ -421,10 +419,18 @@ function renderDevice() {
 	const modes = $('#modes');
 	const list = capabilities?.modes ?? [{ id: 'source', label: 'Source meter' }, { id: 'ampere', label: 'Ampere meter' }];
 	const activeMode = state?.mode ?? settings.get('mode');
-	modes.replaceChildren(...list.map((mode) => el('button', {
-		type: 'button', title: mode.label, disabled: !!state?.sampling, 'aria-pressed': String(mode.id === activeMode),
-		onclick: () => { settings.set('mode', mode.id); command((d) => d.setMode(mode.id)); renderDevice(); },
-	}, mode.label.replace(' meter', ''))));
+	const key = list.map((mode) => mode.id).join();
+	if (modes.dataset.list !== key) {
+		modes.dataset.list = key;
+		modes.replaceChildren(...list.map((mode) => el('button', {
+			type: 'button', title: mode.label, dataset: { mode: mode.id },
+			onclick: () => { settings.set('mode', mode.id); command((d) => d.setMode(mode.id)); renderDevice(); },
+		}, mode.label.replace(' meter', ''))));
+	}
+	for (const button of modes.children) {
+		button.disabled = !!state?.sampling;
+		pressed(button, button.dataset.mode === activeMode);
+	}
 
 	const input = $('#voltage');
 	if (document.activeElement !== input) input.value = (state?.voltage ?? settings.get('voltage')).toFixed(2);
@@ -458,10 +464,16 @@ function renderAll() {
 
 function renderSpans() {
 	const rate = recording?.sampleRate ?? settings.get('sampleRate');
-	$('#spans').replaceChildren(...SPANS.map(([seconds, label]) => el('button', {
-		type: 'button', 'aria-pressed': String(Math.abs(chart.span / rate / seconds - 1) < 0.001),
-		onclick: () => { settings.set('span', seconds); chart.setSpan(seconds * rate); renderSpans(); },
-	}, label)));
+	const host = $('#spans');
+	if (!host.children.length) {
+		host.append(...SPANS.map(([seconds, label]) => el('button', { type: 'button', onclick: () => setSpan(seconds) }, label)));
+	}
+	SPANS.forEach(([seconds], k) => pressed(host.children[k], Math.abs(chart.span / rate / seconds - 1) < 0.001));
+}
+
+function setSpan(seconds) {
+	settings.set('span', seconds);
+	chart.setSpan(seconds * (recording?.sampleRate ?? settings.get('sampleRate')));
 }
 
 // ---- menus ---------------------------------------------------------------------
@@ -598,6 +610,13 @@ function wire() {
 	$('#ylog').addEventListener('click', () => settings.set('yScale', settings.get('yScale') === 'log' ? 'linear' : 'log'));
 	$('#fullscreen').addEventListener('click', toggleFullscreen);
 	$('#about').addEventListener('click', aboutDialog);
+
+	$('#readSelection h3').append(
+		el('button', { type: 'button', class: 'link', onclick: () => chart.zoomToSelection() }, 'Zoom'),
+		el('button', { type: 'button', class: 'link', onclick: () => chart.setSelection(null) }, 'Clear'));
+	$('#readSelection').append(el('p', { class: 'note' }, matchMedia('(pointer: coarse)').matches
+		? 'Touch, hold and drag on the chart to measure a range.'
+		: 'Hold Shift and drag on the chart to measure a range.'));
 
 	chart.on('view', () => { renderSpans(); scheduleReadouts(); });
 	chart.on('selection', scheduleReadouts);

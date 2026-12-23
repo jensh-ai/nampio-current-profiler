@@ -13,6 +13,7 @@ const TOP = 16;
 const BOTTOM = 24;
 const LANE = 15;
 const MIN_SPAN = 20; // samples
+const MAX_LIVE_SPAN = 600; // seconds
 export const LOG_FLOOR = 1e-7; // ampere, lower end of the logarithmic axis
 export const FLOOR_STRIP = 18; // height of the strip for everything at or below it
 const LONG_PRESS_MS = 380;
@@ -63,7 +64,11 @@ export class Chart extends Emitter {
 	}
 
 	get span() { return this.view.to - this.view.from; }
-	get maxSpan() { return Math.max(this.recording?.length ?? 0, (this.recording?.sampleRate ?? 1e5) * 10) * 1.05; }
+	get maxSpan() {
+		// While following, the window may be longer than the data: it fills up.
+		const seconds = this.follow ? MAX_LIVE_SPAN : 10;
+		return Math.max(this.recording?.length ?? 0, (this.recording?.sampleRate ?? 1e5) * seconds) * 1.05;
+	}
 
 	setRecording(recording, span) {
 		this.recording = recording;
