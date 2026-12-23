@@ -30,7 +30,7 @@ asking.
   with cursors for the share of time between two currents
 - **Trigger** on rising, falling or both edges of the current or a logic
   channel: jump from one trigger point to the next and skip long sleep phases,
-  keep the latest one in view, or stop after one
+  keep the latest one in view at a place of your choice, or stop after one
 - Live view, zoom and scroll both axes with mouse, track pad and touch, overview
   of the whole recording, logarithmic axis, markers, full screen
 - The current recording is kept in the browser and survives a reload

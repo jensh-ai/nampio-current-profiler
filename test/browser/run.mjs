@@ -273,7 +273,43 @@ const steps = {
 		await page.mouse.move(box.x + 45, box.y + y - 100, { steps: 6 });
 		await page.mouse.up();
 		await page.waitForTimeout(300);
-		assert.ok(Number(await position()) < total, await position());
+		const count = async () => Number((await position()).split('/').at(-1));
+		assert.ok((await count()) < total, await position());
+
+		// Drag the place of the trigger point; the point and its line go along
+		await page.click('.spans button:text-is("100 ms")');
+		await page.keyboard.press('p');
+		await page.keyboard.press('n'); // the only point may lie on either side
+		await page.waitForTimeout(200);
+		const orange = (f) => page.evaluate((fraction) => {
+			const canvas = document.querySelector('#chart');
+			const k = devicePixelRatio;
+			const x = Math.round((62 + (canvas.clientWidth - 72) * fraction) * k);
+			const { data } = canvas.getContext('2d').getImageData(x - 1, Math.round(canvas.height * 0.3), 3, Math.round(canvas.height * 0.4));
+			let n = 0;
+			for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] > 100 && data[i + 1] < 180 && data[i + 2] < 100) n++;
+			return n;
+		}, f);
+		assert.ok((await orange(0.2)) > 30, 'no line at 20 %');
+		const plotX = (f) => box.x + 62 + (box.width - 72) * f;
+		const plotTop = (await page.locator('#chart').boundingBox()).y + 16;
+		await page.mouse.move(plotX(0.2), plotTop + 8);
+		await page.mouse.down();
+		await page.mouse.move(plotX(0.6), plotTop + 8, { steps: 6 });
+		await page.mouse.up();
+		await page.waitForTimeout(200);
+		assert.ok((await orange(0.6)) > 30, 'the line did not follow');
+		assert.ok((await orange(0.2)) < 10);
+		await page.screenshot({ path: `${OUT}trigger-position.png` });
+		await page.mouse.move(plotX(0.6), plotTop + 8);
+		await page.mouse.down();
+		await page.mouse.move(plotX(0.2), plotTop + 8, { steps: 6 });
+		await page.mouse.up();
+		// The line stays at its point when the window moves
+		await page.keyboard.press('ArrowLeft');
+		await page.waitForTimeout(200);
+		assert.ok((await orange(0.4)) > 30, 'the line is lost after scrolling');
+		await page.click('#fit');
 
 		// Both edges: the points of the rising and of the falling edges together
 		const points = async (edge) => {
@@ -311,6 +347,7 @@ const steps = {
 		assert.ok(Math.min(...seen) < 0.5 && Math.max(...seen) > 0.95, seen.join(' '));
 		// Never back within one window
 		const falls = seen.filter((v, i) => i && v < seen[i - 1]);
+		assert.ok((await orange(0.2)) > 30, 'no line while following');
 		assert.ok(falls.length >= 1 && falls.length <= 4 && falls.every((v) => v < 0.55), seen.join(' '));
 		assert.equal(await page.getAttribute('#live', 'aria-pressed'), 'true');
 		await context.close();

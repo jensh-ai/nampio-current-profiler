@@ -30,7 +30,7 @@ export class Chart extends Emitter {
 	yLock = null; // { min, max } or null for automatic
 	channels = 0; // bit mask of visible logic channels
 	overlays = []; // see #drawOverlay
-	trigger = null; // { points: sample indices, current, level }
+	trigger = null; // { points: sample indices, falling, current, level, position }
 	liveView = null; // (span) => first sample to show while following, or undefined
 	#canvas;
 	#minimap;
@@ -267,6 +267,7 @@ export class Chart extends Emitter {
 		ctx.restore();
 		this.#drawLaneLabels(ctx, plot);
 		this.#drawTriggerLevel(ctx, plot);
+		this.#drawTriggerPosition(ctx, plot);
 		this.#drawCursor(ctx, plot);
 	}
 
@@ -488,6 +489,34 @@ export class Chart extends Emitter {
 		// Outside of the axis a handle stays reachable at the border.
 		for (const h of list) h.y = Math.min(plot.top + plot.height, Math.max(plot.top, this.#toY(h.value)));
 		return list;
+	}
+
+	// Where trigger points are shown: a handle at the upper edge of the plot.
+	#positionX(plot) { return this.trigger ? plot.left + this.trigger.position * plot.width : null; }
+
+	#drawTriggerPosition(ctx, plot) {
+		const x = this.#positionX(plot);
+		if (x === null) return;
+		const y = plot.top + 1;
+		ctx.fillStyle = this.#colors.trigger;
+		ctx.beginPath();
+		ctx.moveTo(x - 6, y);
+		ctx.lineTo(x + 6, y);
+		ctx.lineTo(x + 6, y + 12);
+		ctx.lineTo(x, y + 18);
+		ctx.lineTo(x - 6, y + 12);
+		ctx.fill();
+		ctx.fillStyle = this.#colors.screen;
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText('T', x, y + 7);
+	}
+
+	#onPosition(p, pointerType) {
+		const plot = this.#plot;
+		const x = this.#positionX(plot);
+		const [reach, below] = pointerType === 'mouse' ? [8, 20] : [22, 36];
+		return x !== null && Math.abs(p.x - x) <= reach && p.y > plot.top && p.y < plot.top + below;
 	}
 
 	#drawHandle(ctx, plot, handle) {
@@ -825,6 +854,8 @@ export class Chart extends Emitter {
 		} else if (e.pointerType === 'mouse' && e.button === 1) {
 			// The middle button always scrolls, whatever is below and in every mode.
 			this.#gesture = { type: 'pan', middle: true, start: p, view: { ...this.view }, moved: false };
+		} else if (this.#onPosition(p, e.pointerType)) {
+			this.#gesture = { type: 'position', start: p, moved: false };
 		} else if (flag) {
 			this.#gesture = { type: 'marker', event: flag, index: flag.index, start: p, moved: false };
 		} else if (handle) {
@@ -851,7 +882,7 @@ export class Chart extends Emitter {
 		if (this.#pointers.has(e.pointerId)) this.#pointers.set(e.pointerId, p);
 		const g = this.#gesture;
 		if (!g) {
-			this.#canvas.style.cursor = this.#handleAt(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : this.#onAxis(p) ? 'ns-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
+			this.#canvas.style.cursor = this.#onPosition(p, 'mouse') ? 'ew-resize' : this.#handleAt(p, 'mouse') ? 'ns-resize' : this.#flagAt(p, 'mouse') ? 'pointer' : this.#edgeAt(p.x, 6) ? 'ew-resize' : this.#onAxis(p) ? 'ns-resize' : e.shiftKey || this.tool === 'select' ? 'crosshair' : 'grab';
 			this.redraw();
 			return;
 		}
@@ -883,6 +914,8 @@ export class Chart extends Emitter {
 			this.redraw();
 		} else if (g.type === 'level') {
 			g.drag(this.#toValue(p.y));
+		} else if (g.type === 'position') {
+			this.emit('triggerposition', (p.x - LEFT) / this.#plot.width);
 		} else if (g.type === 'panY') {
 			const size = g.range.hi - g.range.lo;
 			this.#setY(g.range.lo + ((p.y - g.start.y) / this.#plot.height) * size, size);
@@ -912,7 +945,7 @@ export class Chart extends Emitter {
 			this.redraw();
 			return;
 		}
-		if (!g.moved && !cancelled && this.selection && g.type !== 'level' && g.type !== 'panY' && !g.middle) {
+		if (!g.moved && !cancelled && this.selection && g.type !== 'level' && g.type !== 'position' && g.type !== 'panY' && !g.middle) {
 			const index = this.#toIndex(this.#position(e).x);
 			if (index < this.selection.from || index > this.selection.to) this.setSelection(null);
 		}

@@ -5,8 +5,6 @@ import { analyzePeriodic } from '../measure/periodic.js';
 import { TriggerScanner, upperBound } from '../measure/trigger.js';
 import { $, el, toast } from './dom.js';
 
-// A trigger point is shown this far from the left edge of the window.
-const POSITION = 0.2;
 const FOLLOW_INTERVAL_MS = 300; // hold short windows, otherwise they flicker
 const LEVEL_MIN = 1e-7;
 const LEVEL_MAX = 1;
@@ -18,8 +16,7 @@ export class TriggerBar {
 	#chart;
 	#recording = null;
 	#scanner = null;
-	#current = -1; // index of the point that was jumped to
-	#jumpView = null; // view after the jump; any other view ends "current"
+	#current = -1; // index of the point with the line, -1 for none
 	#armedAt = 0; // single mode: first sample that may trigger
 	#shown = null; // while following: { point, at: time of the jump }
 	#onSingle;
@@ -33,6 +30,7 @@ export class TriggerBar {
 		this.#build();
 		chart.liveView = (span) => this.#liveView(span);
 		chart.on('triggerlevel', (level) => this.#setLevel(level));
+		chart.on('triggerposition', (place) => this.#setPlace(place));
 		chart.on('view', () => this.#renderPosition());
 		for (const key of SETTINGS) settings.on(key, () => this.#rescanSoon());
 		settings.on('triggerMode', () => { this.#rearm(); this.render(); });
@@ -45,13 +43,21 @@ export class TriggerBar {
 		this.#rescan();
 	}
 
+	/** Where a trigger point is shown, as a fraction of the window. */
+	get #place() { return this.#settings.get('triggerPosition'); }
+
 	/** New samples have arrived; call before the chart advances. */
 	advance() {
 		if (!this.#scanner) return;
 		const before = this.#scanner.points.length;
 		this.#scanner.scan();
-		if (this.#scanner.points.length !== before) this.#renderPosition();
-		if (this.#settings.get('triggerMode') !== 'single') return;
+		const mode = this.#settings.get('triggerMode');
+		if (this.#scanner.points.length !== before) {
+			if (mode === 'mark' && this.#chart.follow) this.#current = this.#scanner.points.length - 1;
+			this.#publish();
+			this.#renderPosition();
+		}
+		if (mode !== 'single') return;
 		const hit = this.#firstSince(this.#armedAt);
 		if (hit !== undefined && this.#complete(hit)) {
 			this.#armedAt = Infinity;
@@ -68,7 +74,7 @@ export class TriggerBar {
 		if (this.#isCurrent()) {
 			target = this.#current + direction;
 		} else {
-			const reference = this.#chart.view.from + POSITION * this.#chart.span;
+			const reference = this.#chart.view.from + this.#place * this.#chart.span;
 			const after = upperBound(points, reference);
 			target = direction > 0 ? after : after - 1;
 		}
@@ -78,9 +84,8 @@ export class TriggerBar {
 	jumpTo(index) {
 		const point = this.#scanner.points[index];
 		const span = this.#chart.span;
-		this.#chart.setView(point - POSITION * span, point + (1 - POSITION) * span);
 		this.#current = index;
-		this.#jumpView = this.#chart.view;
+		this.#chart.setView(point - this.#place * span, point + (1 - this.#place) * span);
 		this.#publish();
 		this.#renderPosition();
 	}
@@ -129,6 +134,14 @@ export class TriggerBar {
 		this.#settings.set('triggerLevel', Number(Math.min(LEVEL_MAX, Math.max(LEVEL_MIN, level)).toPrecision(3)));
 	}
 
+	#setPlace(place) {
+		this.#settings.set('triggerPosition', Number(Math.min(0.95, Math.max(0.05, place)).toFixed(3)));
+		// Take the point along: at once if one is shown, otherwise with the next jump
+		if (this.#chart.follow && this.#settings.get('triggerMode') !== 'mark') this.#chart.advance();
+		else if (this.#isCurrent() && !this.#chart.follow) this.jumpTo(this.#current);
+		this.#publish();
+	}
+
 	#autoLevel() {
 		const view = this.#chart.view;
 		const found = this.#recording?.length ? analyzePeriodic(this.#recording, view.from, view.to) : null;
@@ -148,12 +161,19 @@ export class TriggerBar {
 
 	#rescan() {
 		const get = (key) => this.#settings.get(key);
+		const old = this.#current >= 0 ? this.#scanner?.points[this.#current] : undefined;
 		this.#current = -1;
 		this.#shown = null;
 		this.#scanner = get('triggerOn') && this.#recording
 			? new TriggerScanner(this.#recording, { source: get('triggerSource'), edge: get('triggerEdge'), level: get('triggerLevel'), quiet: get('triggerQuiet') })
 			: null;
-		this.#scanner?.scan();
+		const points = this.#scanner?.scan() ?? [];
+		if (old !== undefined && points.length) {
+			// Other settings, other points: stay with the closest one in the window
+			const after = upperBound(points, old - 1);
+			const closest = after === points.length || (after > 0 && old - points[after - 1] < points[after] - old) ? after - 1 : after;
+			if (this.#inView(points[closest])) this.#current = closest;
+		}
 		this.#publish();
 		this.render();
 	}
@@ -164,7 +184,8 @@ export class TriggerBar {
 			? {
 				points: this.#scanner?.points ?? [],
 				falling: this.#scanner?.falling ?? [],
-				current: this.#isCurrent() ? this.#scanner.points[this.#current] : null,
+				current: this.#scanner?.points[this.#current] ?? null,
+				position: this.#place,
 				level: this.#settings.get('triggerSource') === 'current' ? this.#settings.get('triggerLevel') : null,
 			}
 			: null;
@@ -172,15 +193,16 @@ export class TriggerBar {
 	}
 
 	#isCurrent() {
-		return this.#current >= 0 && this.#chart.view === this.#jumpView;
+		return this.#current >= 0 && this.#inView(this.#scanner.points[this.#current]);
 	}
+
+	#inView(point) { return point >= this.#chart.view.from && point <= this.#chart.view.to; }
 
 	#renderPosition() {
 		if (!this.position) return;
 		const points = this.#scanner?.points ?? [];
 		const current = this.#isCurrent();
-		if (!current && this.#current >= 0) { this.#current = -1; this.#publish(); }
-		const reference = this.#chart.view.from + POSITION * this.#chart.span;
+		const reference = this.#chart.view.from + this.#place * this.#chart.span;
 		const before = current ? this.#current : upperBound(points, reference);
 		this.previous.disabled = before <= 0;
 		this.next.disabled = current ? this.#current >= points.length - 1 : before >= points.length;
@@ -191,11 +213,18 @@ export class TriggerBar {
 
 	// ---- while measuring ------------------------------------------------
 
-	#complete(point) { return this.#recording.length >= point + (1 - POSITION) * this.#chart.span; }
+	#complete(point) { return this.#recording.length >= point + (1 - this.#place) * this.#chart.span; }
 
 	#firstSince(index) {
 		const points = this.#scanner.points;
 		return points[upperBound(points, index - 1)];
+	}
+
+	#follow(point) {
+		const index = upperBound(this.#scanner.points, point) - 1;
+		if (index === this.#current) return;
+		this.#current = index;
+		this.#publish();
 	}
 
 	/**
@@ -207,16 +236,19 @@ export class TriggerBar {
 	#liveView(span) {
 		const mode = this.#settings.get('triggerMode');
 		if (!this.#scanner || mode === 'mark') return undefined;
-		const start = (point) => point - POSITION * span;
+		const start = (point) => point - this.#place * span;
 		if (mode === 'single') {
 			const hit = this.#firstSince(this.#armedAt);
-			return hit === undefined ? undefined : start(hit);
+			if (hit === undefined) return undefined;
+			this.#follow(hit);
+			return start(hit);
 		}
 		const latest = this.#scanner.points.at(-1);
 		if (latest === undefined) return undefined;
 		const now = performance.now();
-		if (this.#shown === null || (latest >= this.#shown.point + (1 - POSITION) * span && now - this.#shown.at >= FOLLOW_INTERVAL_MS)) {
+		if (this.#shown === null || (latest >= this.#shown.point + (1 - this.#place) * span && now - this.#shown.at >= FOLLOW_INTERVAL_MS)) {
 			this.#shown = { point: latest, at: now };
+			this.#follow(latest);
 		}
 		return start(this.#shown.point);
 	}

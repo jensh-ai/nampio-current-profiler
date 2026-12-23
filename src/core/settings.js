@@ -28,6 +28,7 @@ export const DEFAULTS = Object.freeze({
 	triggerEdge: 'rising', // 'rising' | 'falling' | 'both'
 	triggerLevel: 1e-3, // ampere
 	triggerQuiet: 0.01, // seconds
+	triggerPosition: 0.2, // where a trigger point is shown, fraction of the window
 	triggerMode: 'mark', // 'mark' | 'follow' | 'single'
 });
 
