@@ -405,7 +405,8 @@ function renderReadouts() {
 		: '';
 }
 
-function renderPanels() {
+/** Update all panels, or only the one with this id. */
+function renderPanels(only) {
 	const overlays = [];
 	for (const { node, instance, live } of panels.values()) {
 		if (live) continue;
@@ -420,7 +421,10 @@ function renderPanels() {
 			voltage: recording.meta.voltage,
 			chargeInAh: settings.get('chargeInAh'),
 		};
-		for (const { instance } of panels.values()) overlays.push(...(instance.update?.(ctx) ?? []));
+		for (const [id, panel] of panels) {
+			if (!only || only === id) panel.overlays = panel.instance.update?.(ctx) ?? [];
+			overlays.push(...panel.overlays);
+		}
 	}
 	if (overlays.length || chart.overlays.length) {
 		chart.overlays = overlays;
@@ -433,11 +437,19 @@ function togglePanel(id, open = !panels.has(id)) {
 		const type = MEASUREMENTS.find((m) => m.id === id);
 		if (!type) return;
 		const heading = el('h3', {}, type.title);
-		const instance = type.create({ refresh: renderPanels, setTitle: (text) => { heading.textContent = text; } });
+		const instance = type.create({ refresh: () => renderPanels(id), setTitle: (text) => { heading.textContent = text; } });
 		const node = el('section', { class: 'panel' },
-			el('header', {}, heading, el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => togglePanel(id, false) }, '×')),
+			el('header', {}, heading,
+				type.large ? el('button', { type: 'button', class: 'enlarge', title: 'Larger', 'aria-label': `Enlarge ${type.title}`, 'aria-pressed': 'false', onclick: (e) => {
+					pressed(e.currentTarget, node.classList.toggle('large'));
+				} }, '⤢') : null,
+				type.large ? el('button', { type: 'button', title: 'Full screen', 'aria-label': `Full screen ${type.title}`, onclick: () => toggleFullscreen(node) }, '⛶') : null,
+				el('button', { type: 'button', 'aria-label': `Close ${type.title}`, onclick: () => {
+					if (document.fullscreenElement === node) document.exitFullscreen();
+					togglePanel(id, false);
+				} }, '×')),
 			type.live ? null : el('p', { class: 'note waiting' }, 'Waiting for data.'), instance.body);
-		panels.set(id, { node, instance, live: !!type.live });
+		panels.set(id, { node, instance, live: !!type.live, overlays: [] });
 		if (type.live) $('#panels').prepend(node);
 		else $('#panels').append(node);
 	} else if (!open && panels.has(id)) {
@@ -603,8 +615,7 @@ function setupMenu(refresh) {
 
 // ---- wiring ----------------------------------------------------------------------
 
-async function toggleFullscreen() {
-	const node = $('#workspace');
+async function toggleFullscreen(node) {
 	if (document.fullscreenElement) return document.exitFullscreen();
 	if (node.classList.contains('maximized')) return node.classList.remove('maximized');
 	try {
@@ -689,7 +700,7 @@ function wire() {
 	$('#marker').addEventListener('click', addMarker);
 	$('#ylock').addEventListener('click', () => chart.setYLock(!chart.yLock));
 	$('#ylog').addEventListener('click', () => settings.set('yScale', settings.get('yScale') === 'log' ? 'linear' : 'log'));
-	$('#fullscreen').addEventListener('click', toggleFullscreen);
+	$('#fullscreen').addEventListener('click', () => toggleFullscreen($('#workspace')));
 	$('#about').addEventListener('click', aboutDialog);
 
 	$('#readSelection h3').append(
@@ -731,7 +742,7 @@ function wire() {
 			0: () => chart.fit(),
 			l: () => chart.setFollow(true),
 			m: addMarker,
-			f: toggleFullscreen,
+			f: () => toggleFullscreen($('#workspace')),
 			o: () => { if (device) toggleOutput(); },
 			t: () => settings.set('triggerOn', !settings.get('triggerOn')),
 			n: () => trigger.step(1),

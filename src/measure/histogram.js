@@ -137,3 +137,11 @@ export function percentile(h, q) {
 	}
 	return h.max;
 }
+
+/** Fraction of the time with a current below `value`, the inverse of percentile(). */
+export function shareBelow(h, value) {
+	const position = value > 0 || h.scale === 'linear' ? positionOf(h, value) * CELLS : -1;
+	let count = position < 0 && h.scale === 'linear' ? 0 : h.floor;
+	for (let c = 0; c < CELLS && c < position; c++) count += h.cells[c] * Math.min(1, position - c);
+	return count / h.total;
+}

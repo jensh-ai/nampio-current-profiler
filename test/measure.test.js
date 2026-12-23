@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Recording } from '../src/core/recording.js';
 import { analyzeBaseLoad } from '../src/measure/baseload.js';
-import { analyzeHistogram, bars, percentile, valueAt } from '../src/measure/histogram.js';
+import { analyzeHistogram, bars, percentile, shareBelow, valueAt } from '../src/measure/histogram.js';
 import { analyzePeriodic } from '../src/measure/periodic.js';
 
 function synth(seconds, rate, fn) {
@@ -119,7 +119,12 @@ test('histogram: every sample is in the right bar, on both scales', () => {
 			assert.ok(counts[b] <= inside(2e-4) && counts[b] >= inside(-2e-4), `${scale} bar ${b}`);
 		}
 		valid.sort((a, b) => a - b);
-		for (const q of [0.05, 0.5, 0.95]) close(percentile(h, q), valid[Math.floor(q * valid.length)], 0.02);
+		for (const q of [0.05, 0.5, 0.95]) {
+			close(percentile(h, q), valid[Math.floor(q * valid.length)], 0.02);
+			assert.ok(Math.abs(shareBelow(h, percentile(h, q)) - q) < 1e-6);
+		}
+		assert.ok(Math.abs(shareBelow(h, h.max) - 1) < 1e-9);
+		assert.ok(shareBelow(h, h.min) < 1e-3);
 	}
 });
 

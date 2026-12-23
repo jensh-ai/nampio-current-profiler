@@ -26,7 +26,8 @@ asking.
   The threshold is found automatically or dragged in the chart.
 - **DC meter:** the present current and how much it varies, also
   without a recording
-- **Histogram:** how long each current flows, in the selection or the window
+- **Histogram:** how long each current flows, in the selection or the window,
+  with cursors for the share of time between two currents
 - **Trigger** on rising, falling or both edges of the current or a logic
   channel: jump from one trigger point to the next and skip long sleep phases,
   keep the latest one in view, or stop after one

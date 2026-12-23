@@ -1,6 +1,6 @@
 // Draws a histogram on a canvas in the style of the main chart.
 import { pickPrefix, si } from '../core/format.js';
-import { HISTOGRAM_FLOOR, positionOf, valueAt } from '../measure/histogram.js';
+import { HISTOGRAM_FLOOR, positionOf, shareBelow, valueAt } from '../measure/histogram.js';
 import { niceStep } from './chart.js';
 import { el } from './dom.js';
 
@@ -11,31 +11,57 @@ const BOTTOM = 22;
 const FLOOR_WIDTH = 14; // bar for everything at or below the floor
 const FLOOR_GAP = 4;
 
+const NEAR = { mouse: 6, touch: 16 }; // how far a pointer may miss the cursor
+
+// Two cursors: one follows the pointer, the other is set with a click and stays
+// at its current, also when the data or the scale change.
 export class HistogramView {
 	#data = null;
-	#pointer = null;
-	#bar = null;
-	#onHover;
+	#pointer = null; // { x, y } on the canvas
+	#fixed = null; // ampere
+	#press = null; // { x, onFixed, moved }
+	#onCursor;
+	#scheduled = false;
 
-	/** @param onHover called with the index of a bar, -1 for the floor, or null */
-	constructor(onHover) {
-		this.#onHover = onHover;
+	/** @param onCursor called after a cursor has moved, at most once per frame */
+	constructor(onCursor) {
+		this.#onCursor = onCursor;
 		this.canvas = el('canvas', { class: 'histogram', role: 'img', 'aria-label': 'Histogram of the current' });
-		const point = (e) => { this.#pointer = e.offsetX; this.#hover(); };
-		this.canvas.addEventListener('pointermove', point);
-		this.canvas.addEventListener('pointerdown', point);
-		// After a tap the bar stays selected; the mouse leaves for good.
-		this.canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { this.#pointer = null; this.#hover(); } });
-		new ResizeObserver(() => this.#draw()).observe(this.canvas);
+		const { canvas } = this;
+		canvas.addEventListener('pointermove', (e) => this.#move(e));
+		canvas.addEventListener('pointerdown', (e) => {
+			if (!this.#data || (e.pointerType === 'mouse' && e.button !== 0)) return;
+			this.#press = { x: e.offsetX, onFixed: this.#onFixed(e), moved: false };
+			canvas.setPointerCapture(e.pointerId);
+			this.#move(e);
+		});
+		canvas.addEventListener('pointerup', (e) => {
+			const press = this.#press;
+			this.#press = null;
+			if (press && !press.moved) this.#fixed = press.onFixed ? null : this.#valueAt(e.offsetX);
+			if (e.pointerType !== 'mouse') this.#pointer = null;
+			this.#changed();
+		});
+		for (const type of ['pointerleave', 'pointercancel']) {
+			canvas.addEventListener(type, () => { this.#press = null; this.#pointer = null; this.#changed(); });
+		}
+		new ResizeObserver(() => this.#draw()).observe(canvas);
 	}
 
 	/** data: { histogram, counts, logShare, color: name of a CSS variable } */
 	show(data) {
 		this.#data = data;
-		this.#bar = this.#barAt(this.#pointer);
 		this.#draw();
-		return this.#bar;
 	}
+
+	/** Ampere; null if not set. */
+	get fixed() { return this.#fixed; }
+
+	/** Bar below the pointer, -1 for the floor, null for none. */
+	get bar() { return this.#pointer && !this.#press?.onFixed ? this.#barAt(this.#pointer.x) : null; }
+
+	/** Current at the pointer in ampere; null outside of the axis. */
+	get moving() { return this.bar === null || this.bar < 0 ? null : this.#valueAt(this.#pointer.x); }
 
 	#area() {
 		const start = LEFT + (this.#data.histogram.floor ? FLOOR_WIDTH + FLOOR_GAP : 0);
@@ -43,18 +69,47 @@ export class HistogramView {
 	}
 
 	#barAt(x) {
-		if (x === null || !this.#data) return null;
+		if (!this.#data) return null;
 		const { start, width } = this.#area();
 		if (x < LEFT || x > start + width) return null;
 		if (x < start) return -1;
 		return Math.min(this.#data.counts.length - 1, Math.floor(((x - start) / width) * this.#data.counts.length));
 	}
 
-	#hover() {
-		const bar = this.#barAt(this.#pointer);
-		if (bar === this.#bar) return;
-		this.#bar = bar;
-		this.#onHover(bar);
+	#valueAt(x) {
+		const { start, width } = this.#area();
+		return x < start ? null : valueAt(this.#data.histogram, Math.min(1, (x - start) / width));
+	}
+
+	/** Horizontal place of a current; null if it is not on the axis. */
+	#toX(value) {
+		const { start, width } = this.#area();
+		const position = positionOf(this.#data.histogram, value);
+		return position >= 0 && position <= 1 ? start + position * width : null;
+	}
+
+	#onFixed(e) {
+		const x = this.#fixed === null ? null : this.#toX(this.#fixed);
+		return x !== null && Math.abs(x - e.offsetX) <= (NEAR[e.pointerType] ?? NEAR.touch);
+	}
+
+	#move(e) {
+		if (!this.#data) return;
+		this.#pointer = { x: e.offsetX, y: e.offsetY };
+		const press = this.#press;
+		if (press && Math.abs(e.offsetX - press.x) > 3) press.moved = true;
+		if (press?.onFixed && press.moved) {
+			const { start, width } = this.#area();
+			this.#fixed = this.#valueAt(Math.min(start + width, Math.max(start, e.offsetX)));
+		}
+		this.canvas.style.cursor = press?.onFixed || this.#onFixed(e) ? 'ew-resize' : 'crosshair';
+		this.#changed();
+	}
+
+	#changed() {
+		if (this.#scheduled) return;
+		this.#scheduled = true;
+		requestAnimationFrame(() => { this.#scheduled = false; this.#onCursor(); });
 	}
 
 	#draw() {
@@ -125,19 +180,63 @@ export class HistogramView {
 			ctx.fillText(t.label, centre, bottom + 6);
 		}
 
-		const bar = (share, x, barWidth, active) => {
+		const active = this.bar;
+		const bar = (share, x, barWidth, bright) => {
 			if (!share) return;
-			ctx.fillStyle = paint(active ? 'bright' : color);
+			ctx.fillStyle = paint(bright ? 'bright' : color);
 			const y = Math.min(bottom - 1, toY(share)); // a rare value stays visible
 			ctx.fillRect(x, y, barWidth, bottom - y);
 		};
 		const pitch = width / counts.length;
 		const gap = pitch >= 4 ? 1 : 0;
-		shares.forEach((s, i) => bar(s, start + i * pitch, Math.max(1, pitch - gap), i === this.#bar));
-		if (h.floor) bar(floor, LEFT + 1, FLOOR_WIDTH - 1, this.#bar === -1);
+		shares.forEach((s, i) => bar(s, start + i * pitch, Math.max(1, pitch - gap), i === active));
+		if (h.floor) bar(floor, LEFT + 1, FLOOR_WIDTH - 1, active === -1);
 		stroke(ctx, paint('axis'), LEFT, bottom + 0.5, start + width, bottom + 0.5);
+		this.#drawCursors(ctx, paint);
+	}
+
+	#drawCursors(ctx, paint) {
+		const h = this.#data.histogram;
+		const { start, width, height } = this.#area();
+		const bottom = TOP + height;
+		ctx.textBaseline = 'middle';
+		const x = this.#fixed === null ? null : this.#toX(this.#fixed);
+		if (x !== null) {
+			ctx.lineWidth = 2;
+			stroke(ctx, paint('trigger'), Math.round(x), TOP - 3, Math.round(x), bottom);
+			ctx.lineWidth = 1;
+			const label = si(this.#fixed, 'A');
+			const half = ctx.measureText(label).width / 2;
+			ctx.textAlign = 'center';
+			ctx.fillStyle = paint('trigger');
+			ctx.fillText(label, Math.min(start + width - half, Math.max(LEFT + 44 + half, x)), 9);
+		}
+		const { moving } = this;
+		if (moving === null) return;
+		const { x: px, y: py } = this.#pointer;
+		stroke(ctx, paint('text'), Math.round(px) + 0.5, TOP, Math.round(px) + 0.5, bottom);
+		const lines = [si(moving, 'A'), `${percent(shareBelow(h, moving))} % below`];
+		if (this.#fixed !== null && width > 400) { // also in the text below the histogram
+			lines.push(`Δ ${si(Math.abs(moving - this.#fixed), 'A')}`, `${percent(Math.abs(shareBelow(h, moving) - shareBelow(h, this.#fixed)))} % between`);
+		}
+		const boxWidth = Math.max(...lines.map((t) => ctx.measureText(t).width)) + 14;
+		const boxHeight = lines.length * 14 + 8;
+		const left = px + 12 + boxWidth > start + width ? Math.max(LEFT, px - 12 - boxWidth) : px + 12;
+		const top = Math.min(Math.max(TOP + 2, py - boxHeight / 2), bottom - boxHeight - 2);
+		ctx.fillStyle = paint('screen');
+		ctx.strokeStyle = paint('axis');
+		ctx.beginPath();
+		ctx.rect(left, top, boxWidth, boxHeight);
+		ctx.fill();
+		ctx.stroke();
+		ctx.fillStyle = paint('text');
+		ctx.textAlign = 'left';
+		lines.forEach((t, i) => ctx.fillText(t, left + 7, top + 11 + i * 14));
 	}
 }
+
+/** Share as a number in percent. */
+export const percent = (share) => String(Number((share * 100).toPrecision(3)));
 
 function stroke(ctx, color, x0, y0, x1, y1) {
 	ctx.strokeStyle = color;

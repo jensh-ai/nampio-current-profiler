@@ -7,6 +7,7 @@
 //     body         DOM node shown in the panel
 //     update(ctx)  called when the range or the data changed, returns overlays
 //   }
+//   large        optional: true if the panel can be enlarged
 //   live         optional: true if the panel shows the running signal instead of
 //                the recording. The instrument then measures as long as the
 //                panel is open, also without a recording, and instead of
@@ -14,14 +15,14 @@
 //     samples(current, sampleRate)  every packet, at the full rate, in ampere
 //     reset()                       the signal has ended or changed
 // }
-// host.refresh() asks for an update, e.g. after an option was changed;
+// host.refresh() asks for an update of this panel, e.g. after an option was changed;
 // host.setTitle(text) changes the heading of the panel.
 // ctx: { recording, from, to, source: 'selection' | 'window', voltage, chargeInAh }
-import { chargeParts, duration, durationParts, siParts } from '../core/format.js';
+import { chargeParts, duration, durationParts, si, siParts } from '../core/format.js';
 import { el } from '../ui/dom.js';
-import { HistogramView, barRange } from '../ui/histogram-view.js';
+import { HistogramView, barRange, percent } from '../ui/histogram-view.js';
 import { analyzeBaseLoad } from './baseload.js';
-import { BAR_COUNTS, analyzeHistogram, bars, percentile, valueAt } from './histogram.js';
+import { BAR_COUNTS, analyzeHistogram, bars, percentile, shareBelow, valueAt } from './histogram.js';
 import { MeterStats } from './meter.js';
 import { analyzePeriodic } from './periodic.js';
 
@@ -173,10 +174,10 @@ function histogramPanel(host) {
 	const view = new HistogramView(() => host.refresh());
 	const reading = el('p', { class: 'note reading' });
 	const values = el('div', { class: 'tiles' });
-	const content = el('div', {}, view.canvas, reading, el('div', { class: 'inline keys' }, logCurrent, logTime, select), values);
+	const content = el('div', { class: 'histogram-content' }, view.canvas, reading, el('div', { class: 'inline keys' }, logCurrent, logTime, select), values);
 	const message = note('No valid samples in this range.');
 	return {
-		body: el('div', {}, message, content),
+		body: el('div', { class: 'histogram-body' }, message, content),
 		update(ctx) {
 			const from = Math.round(ctx.from);
 			const to = Math.round(ctx.to);
@@ -199,16 +200,21 @@ function histogramPanel(host) {
 			if (!result) return [];
 			const h = result;
 			const counts = bars(h, count);
-			const bar = view.show({ histogram: h, counts, logShare, color: ctx.source === 'selection' ? 'select' : 'trace' });
+			view.show({ histogram: h, counts, logShare, color: ctx.source === 'selection' ? 'select' : 'trace' });
 			logCurrent.setAttribute('aria-pressed', String(h.scale === 'log'));
 			logTime.setAttribute('aria-pressed', String(logShare));
 			const seconds = (n) => duration(n / ctx.recording.sampleRate, 3);
-			if (bar === null) {
-				reading.textContent = `Of the ${ctx.source}, ${seconds(h.total)}. Point at a bar for its value.`;
-			} else {
-				const n = bar < 0 ? h.floor : counts[bar];
-				reading.textContent = `${barRange(h, bar, count)}: ${Number(((n / h.total) * 100).toPrecision(3))} %, ${seconds(n)}`;
+			const { bar, moving, fixed } = view;
+			const share = (part) => `${percent(part)} %, ${seconds(part * h.total)}`;
+			const lines = [];
+			if (bar !== null) lines.push(`Bar ${barRange(h, bar, count)}: ${share((bar < 0 ? h.floor : counts[bar]) / h.total)}`);
+			if (fixed !== null) {
+				const below = shareBelow(h, fixed);
+				lines.push(moving === null
+					? `Below ${si(fixed, 'A')}: ${share(below)}. Above: ${share(1 - below)}`
+					: `Between the cursors: ${share(Math.abs(shareBelow(h, moving) - below))}`);
 			}
+			reading.textContent = lines.join('\n') || `Of the ${ctx.source}, ${seconds(h.total)}. Point at a bar, or click to set a cursor.`;
 			const current = (v) => (v === -Infinity ? { number: '≤ 100', unit: 'nA' } : siParts(v, 'A'));
 			const highest = counts.indexOf(Math.max(...counts));
 			values.replaceChildren(
@@ -216,7 +222,8 @@ function histogramPanel(host) {
 				tile('Most frequent', current(h.floor > counts[highest] ? -Infinity : valueAt(h, (highest + 0.5) / count)), { title: 'Centre of the highest bar; depends on the number of bars' }),
 				tile('5 % of time below', current(percentile(h, 0.05))),
 				tile('5 % of time above', current(percentile(h, 0.95))));
-			return bar === null || bar < 0 ? [] : [{ type: 'level', value: valueAt(h, (bar + 0.5) / count), label: 'histogram' }];
+			// Close levels would print their labels on top of each other
+			return [fixed, moving].filter((v) => v !== null).map((value) => ({ type: 'level', value, label: value === (moving ?? fixed) ? si(value, 'A') : '' }));
 		},
 	};
 }
@@ -264,5 +271,5 @@ export const MEASUREMENTS = [
 	{ id: 'meter', title: 'DC meter', hint: 'Present current and how much it varies, also without a recording', live: true, create: meterPanel },
 	{ id: 'baseload', title: 'Above or below base load', hint: 'Charge of a peak or a dip, height of a step', create: baseLoadPanel },
 	{ id: 'periodic', title: 'Periodic events', hint: 'Find recurring events and their period', create: periodicPanel },
-	{ id: 'histogram', title: 'Histogram', hint: 'How long each current flows', create: histogramPanel },
+	{ id: 'histogram', title: 'Histogram', hint: 'How long each current flows', large: true, create: histogramPanel },
 ];

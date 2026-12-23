@@ -157,8 +157,8 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 /* ---- measurement panels ---- */
 .panels { width: 330px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
 .panel { padding: 8px 12px 12px; border: 1px solid var(--edge); border-radius: 5px; background: var(--case-high); border-left: 4px solid var(--overlay); }
-.panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-.panel h3 { margin: 0; font-size: 14px; }
+.panel header { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; }
+.panel h3 { flex: 1; margin: 0; font-size: 14px; }
 .panel header button { min-height: 26px; min-width: 28px; padding: 0; border: 0; background: none; font-size: 18px; }
 .panel .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .panel .tile.main { grid-column: 1 / -1; }
@@ -174,7 +174,21 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 .inline.keys { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .inline.keys select { width: auto; }
 .histogram { display: block; width: 100%; height: 190px; border-radius: 4px; background: var(--screen); cursor: crosshair; touch-action: pan-y; }
-.reading { min-height: 2.5em; font-variant-numeric: tabular-nums; }
+.reading { min-height: 2.8em; font-variant-numeric: tabular-nums; white-space: pre-line; }
+.panel header .enlarge[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.panels:has(.large) { width: min(52%, 1000px); }
+main:has(.large) .toolbar { flex-wrap: wrap; }
+.large .histogram { height: max(190px, 46vh); }
+.large .histogram-content > .tiles { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.panel:is(:fullscreen, .maximized) {
+	display: flex; flex-direction: column; border-width: 0; border-radius: 0; background: var(--screen); color: var(--bright);
+	--ink: var(--bright); --ink-soft: var(--text); --key: var(--screen-key); --key-down: var(--screen-edge); --edge: var(--screen-edge); --accent: var(--select); --on-accent: var(--screen);
+}
+.panel.maximized { position: fixed; inset: 0; z-index: 10; }
+.panel:is(:fullscreen, .maximized) .enlarge { display: none; }
+.panel:is(:fullscreen, .maximized) :is(.histogram-body, .histogram-content) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.panel:is(:fullscreen, .maximized) .histogram { flex: 1; min-height: 0; height: 0; }
+.panel:is(:fullscreen, .maximized) .histogram-content > .tiles { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .inline input, .inline select, .menu input[type="number"], .menu select {
 	width: 6em; min-height: 28px; padding: 2px 6px; border: 1px solid var(--edge); border-radius: 4px; background: var(--key);
 }
@@ -234,6 +248,9 @@ main { flex: 1; min-height: 0; display: flex; gap: 8px; }
 	main { flex-direction: column; }
 	.panels { width: auto; flex: none; max-height: 42%; flex-direction: row; flex-wrap: wrap; }
 	.panel { flex: 1 1 320px; }
+	.panels:has(.large) { width: auto; max-height: 62%; }
+	.panel.large { flex-basis: 100%; }
+	.large .histogram { height: 34vh; }
 }
 
 /* ---- phone: everything scrolls as one page, the chart keeps its height ---- */
