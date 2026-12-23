@@ -263,6 +263,9 @@ main:has(.large) .toolbar { flex-wrap: wrap; }
 	.controls { gap: 6px; }
 	.connection { flex: 1; min-width: 0; }
 	.connection .wide { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+	.connection { gap: 4px; }
+	.connection button { padding-inline: 7px; }
+	.connection .chip { padding-inline: 5px; font-size: 11px; }
 	.supply { order: 3; width: 100%; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
 	.supply button { padding-inline: 7px; }
 	.supply .output { flex: 1; }

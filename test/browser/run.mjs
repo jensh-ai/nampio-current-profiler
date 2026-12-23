@@ -328,15 +328,16 @@ const steps = {
 		await page.fill('[aria-label="Trigger level in milliampere"]', '1');
 		await page.keyboard.press('Enter');
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
+		await page.click('#fileMenu');
+		await page.click('.menu-item:has-text("New")');
+		await page.click('.dialog button:text-is("Discard")');
 		await page.click('#run');
-		await page.click('.dialog button:has-text("Replace")');
 		// The old recording also shows a first point, so wait for the new one
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Start' && /^1 \/ /.test(document.querySelector('.trigger-position').textContent), null, { timeout: 15000 });
 		// Follow: the window stays on trigger points while data keeps coming
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'follow');
 		await page.click('#run');
-		await page.click('.dialog button:has-text("Replace")');
 		await page.click('.spans button:text-is("1 s")');
 		await page.waitForTimeout(2500);
 		// It jumps when the trigger comes and then fills: the measured time in the
@@ -455,9 +456,6 @@ const steps = {
 		await stopped();
 		const first = await seconds();
 		await page.click('#run');
-		await page.waitForSelector('.dialog');
-		await page.screenshot({ path: `${OUT}append-dialog.png` });
-		await page.click('.dialog button:text-is("Append")');
 		await page.waitForTimeout(1500);
 		assert.ok((await seconds()) > first + 1);
 		await page.click('#run');
@@ -482,7 +480,6 @@ const steps = {
 		await page.click('.menu-item:has-text("Demo")');
 		await page.waitForFunction(() => !document.querySelector('#run').disabled);
 		await page.click('#run');
-		await page.click('.dialog button:text-is("Append")');
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
 		await stopped();
 		await page.click('#fit');
@@ -522,6 +519,56 @@ const steps = {
 		});
 		assert.deepEqual(events.map((e) => e.label), ['3.00 V', 'output off', '3.10 V']);
 		assert.equal(events[0].index, 0);
+		await context.close();
+	},
+
+	async 'new: empties the chart, also while measuring; demo and real data stay apart'() {
+		const { context, page } = await open({}, { hardware: true });
+		const seconds = async () => { await page.waitForTimeout(250); const t = await text(page, '#statusRight'); return t.includes('ms') ? parseFloat(t) / 1000 : parseFloat(t); };
+		const choose = async (item) => { await page.click('#fileMenu'); await page.click(`.menu-item:has-text("${item}")`); };
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(1500);
+		await page.click('#fileMenu');
+		assert.match(await page.locator('.menu-item').first().innerText(), /^New/);
+		await page.screenshot({ path: `${OUT}file-menu.png` });
+		await page.keyboard.press('Escape');
+		const before = await seconds();
+		await choose('New');
+		await page.click('.dialog button:text-is("Cancel")');
+		assert.ok((await seconds()) > before);
+		await choose('New');
+		await page.click('.dialog button:text-is("Discard")');
+		assert.ok((await seconds()) < 1); // goes on from zero
+		assert.equal(await text(page, '#runLabel'), 'Stop');
+		await page.click('#run');
+		await page.waitForTimeout(400);
+		await choose('New');
+		await page.click('.dialog button:text-is("Discard")');
+		await page.waitForFunction(() => document.querySelector('#statusRight').textContent === '');
+		assert.match(await text(page, '#emptyText'), /Press Start/);
+		await page.waitForTimeout(300);
+		await page.reload(); // nothing comes back
+		await page.waitForTimeout(500);
+		assert.equal(await text(page, '#statusRight'), '');
+		// A real measurement, then the demo: must not be joined or lost
+		await page.click('#emptyConnect');
+		await page.waitForFunction(() => !document.querySelector('#run').disabled);
+		await page.click('#run');
+		await page.waitForTimeout(1200);
+		await page.click('#run');
+		await page.waitForTimeout(400);
+		const real = await seconds();
+		await page.click('#connect');
+		await page.click('.menu-item:has-text("Demo")');
+		await page.waitForTimeout(500);
+		await page.click('#run');
+		await page.waitForSelector('.toast:has-text("cannot be joined")');
+		assert.equal(await seconds(), real);
+		await page.click('.toast button:has-text("New recording")');
+		await page.click('.dialog button:text-is("Discard")');
+		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
+		await page.click('#help');
+		await page.waitForSelector('.dialog:has-text("Source code")');
 		await context.close();
 	},
 

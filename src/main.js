@@ -212,25 +212,30 @@ function appendProblem() {
 	return null;
 }
 
-/** Ask what to do with the present recording: 'append', 'replace' or null for nothing. */
-async function askForRecording() {
-	const problem = appendProblem();
-	const answer = await dialog(
-		'There is already a recording',
-		[
-			el('p', {}, `It is ${duration(recording.duration)} long${saved ? '' : ' and has not been saved as a file'}.`),
-			el('p', { class: 'note' }, problem ?? 'Appended samples follow directly after the last one. A mark shows the place, the pause between is not part of the time axis.'),
-		],
-		[
-			{ label: 'Cancel', value: null },
-			{ label: 'Replace', value: 'replace', primary: !!problem && saved },
-			saved ? null : { label: 'Save, then replace', value: 'save', primary: !!problem },
-			problem ? null : { label: 'Append', value: 'append', primary: true },
-		].filter(Boolean),
+/** Ask before a recording that exists nowhere else gets lost. */
+async function mayDiscard() {
+	if (!recording?.length || saved || !settings.get('confirmReplace')) return true;
+	return dialog(
+		'Discard the current recording?',
+		el('p', {}, `It is ${duration(recording.duration)} long and has not been saved as a file.`),
+		[{ label: 'Cancel', value: false }, { label: 'Discard', value: true, primary: true }],
 	);
-	if (answer !== 'save') return answer;
-	await saveNative();
-	return saved ? 'replace' : null; // keep it if saving has failed
+}
+
+/** Empty the chart. A running measurement goes on and starts again at zero. */
+async function startOver() {
+	if (!(await mayDiscard())) return;
+	if (measuring) {
+		newRecording();
+	} else {
+		recording = null;
+		saved = true;
+		store.clear();
+		chart.setRecording(null, settings.get('span') * settings.get('sampleRate'));
+		trigger.setRecording(null);
+		chart.setFollow(true);
+	}
+	renderAll();
 }
 
 /** Continue the present recording with its own sample rate. */
@@ -251,13 +256,12 @@ function appendToRecording() {
 
 async function start() {
 	if (!device || measuring || switching) return;
-	let append = false;
-	if (recording?.length && settings.get('confirmReplace')) {
-		const answer = await askForRecording();
-		// The dialog takes a while, so the instrument may be gone or already busy.
-		if (!answer || !device || measuring || switching) return;
-		append = answer === 'append' && !appendProblem();
-		if (answer === 'append' && !append) return;
+	// Simulated data are only for looking around, so a real measurement replaces them.
+	const append = recording?.length && !(recording.meta.device?.simulated && !device.info.simulated);
+	const problem = append ? appendProblem() : null;
+	if (problem) {
+		toast(problem, { level: 'warning', action: { label: 'New recording', run: async () => { await startOver(); if (!recording) await start(); } } });
+		return;
 	}
 	if (append) appendToRecording();
 	else newRecording();
@@ -386,10 +390,7 @@ async function saveCsv(range) {
 async function loadFile(file) {
 	if (!file) return;
 	if (measuring) return toast('Stop the measurement before opening a file.', { level: 'warning' });
-	if (recording?.length && !saved) {
-		const go = await dialog('Replace the current recording?', el('p', {}, 'It has not been saved as a file.'), [{ label: 'Cancel', value: false }, { label: 'Replace', value: true, primary: true }]);
-		if (!go) return;
-	}
+	if (!(await mayDiscard())) return;
 	const done = toast(`Opening ${file.name} …`, { action: { label: 'Hide', run() {}, sticky: true } });
 	try {
 		const next = await importFile(file);
@@ -624,6 +625,7 @@ function fileMenu() {
 	const visible = none ? null : { from: Math.max(0, Math.floor(chart.view.from)), to: Math.min(recording.length, Math.ceil(chart.view.to)) };
 	const size = (range) => (range ? `about ${bytes(estimateCsvSize(range.to - range.from))}` : undefined);
 	return [
+		menuItem('New', startOver, { hint: measuring ? 'Goes on from zero' : 'Empty chart, Start begins at zero', disabled: none }),
 		menuItem('Open …', () => { $('#filePicker').accept = IMPORT_ACCEPT; $('#filePicker').click(); }, { hint: '.nampio, .ppk2 or .ppk, or drop a file here', disabled: busy }),
 		menuTitle('Save'),
 		menuItem('Recording', saveNative, { hint: '.nampio, everything included', disabled: none || busy }),
@@ -664,7 +666,7 @@ function setupMenu(refresh) {
 		menuItem('Dark case', () => settings.set('theme', settings.get('theme') === 'dark' ? 'light' : 'dark'), { checked: settings.get('theme') === 'dark' }),
 		menuTitle('Behaviour'),
 		toggle('Reconnect automatically', 'autoConnect', 'To an instrument you allowed before'),
-		toggle('Ask before replacing a recording', 'confirmReplace', 'Also offers to append to it'),
+		toggle('Ask before discarding a recording', 'confirmReplace', 'If it has not been saved as a file'),
 	];
 }
 
@@ -761,7 +763,7 @@ function wire() {
 	$('#ylock').addEventListener('click', () => chart.setYLock(!chart.yLock));
 	$('#ylog').addEventListener('click', () => settings.set('yScale', settings.get('yScale') === 'log' ? 'linear' : 'log'));
 	$('#fullscreen').addEventListener('click', () => toggleFullscreen($('#workspace')));
-	$('#about').addEventListener('click', aboutDialog);
+	$('#help').addEventListener('click', aboutDialog);
 
 	$('#readSelection h3').append(
 		el('button', { type: 'button', class: 'link', onclick: () => chart.zoomToSelection() }, 'Zoom'),

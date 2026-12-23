@@ -16,6 +16,7 @@
 	<header class="controls">
 		<div class="brand">Nampio<span>current profiler</span></div>
 		<div class="cluster connection">
+			<button type="button" id="fileMenu">File</button>
 			<button type="button" id="connect" class="wide"><i class="lamp" id="lampLink"></i><span id="connectLabel">Connect</span></button>
 			<button type="button" id="firmware" class="chip" hidden></button>
 		</div>
@@ -31,8 +32,8 @@
 		<button type="button" id="run" class="run" disabled><span id="runLabel">Start</span></button>
 		<nav class="cluster menus">
 			<button type="button" id="measureMenu">Measure</button>
-			<button type="button" id="fileMenu">File</button>
 			<button type="button" id="setupMenu">Setup</button>
+			<button type="button" id="help" title="Keys, touch, version and source code">Help</button>
 		</nav>
 	</header>
 
@@ -76,7 +77,6 @@
 	<footer class="statusbar">
 		<span id="status">Ready</span>
 		<span id="statusRight"></span>
-		<button type="button" class="link" id="about">About</button>
 	</footer>
 	<div id="toasts" aria-live="polite"></div>
 	<input type="file" id="filePicker" hidden>

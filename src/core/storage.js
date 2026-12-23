@@ -72,6 +72,19 @@ export class RecordingStore {
 		this.#failed = false;
 	}
 
+	/** Forget the stored recording. */
+	clear() {
+		clearInterval(this.#timer);
+		this.#recording = null;
+		this.#saved = [];
+		return this.#enqueue(async (db) => {
+			const tx = db.transaction(['meta', 'chunks'], 'readwrite');
+			tx.objectStore('meta').clear();
+			tx.objectStore('chunks').clear();
+			await finished(tx);
+		});
+	}
+
 	/** Go on mirroring a recording that gets more samples. */
 	resume(recording) {
 		if (recording !== this.#recording || this.#failed) return this.attach(recording);
