@@ -52,8 +52,11 @@ async function connect(type) {
 		await openDevice(next);
 		if (next.info.simulated) {
 			await next.setPower(true);
-			if (!recording) await start();
 		}
+		connecting = false;
+		renderDevice();
+		await askAppendOrNew();
+		if (device === next && next.info.simulated && !recording) await start();
 	} catch (error) {
 		// Closing the browser's chooser is not an error.
 		if (error.name !== 'NotFoundError') toast(error.message, { level: 'error' });
@@ -80,6 +83,31 @@ async function reconnectKnown() {
 	}
 	connecting = false;
 	renderDevice();
+	if (device) askAppendOrNew(); // nobody has to wait for the answer
+}
+
+/** A recording is open and an instrument was connected: what will Start do? */
+async function askAppendOrNew() {
+	if (!device || measuring || !recording?.length) return;
+	// Start replaces simulated data anyway when the instrument is real.
+	if (recording.meta.device?.simulated && !device.info.simulated) return;
+	const shown = recording;
+	const problem = appendProblem();
+	const answer = await dialog(
+		problem ? 'Start a new recording?' : 'Append or start a new recording?',
+		[
+			el('p', {}, `The open recording is ${duration(shown.duration)} long${saved ? '' : ' and has not been saved as a file'}.`),
+			problem ? el('p', { class: 'note' }, problem) : null,
+		],
+		[
+			{ label: problem ? 'Keep it open' : 'Append', value: null },
+			saved ? null : { label: 'Save, then new', value: 'save' },
+			{ label: 'New', value: 'new', primary: true },
+		].filter(Boolean),
+	);
+	if (!answer || recording !== shown || measuring) return;
+	if (answer === 'save') await saveNative();
+	if (answer === 'new' || saved) clearRecording(); // stays open if saving has failed
 }
 
 async function openDevice(next) {
@@ -225,16 +253,18 @@ async function mayDiscard() {
 /** Empty the chart. A running measurement goes on and starts again at zero. */
 async function startOver() {
 	if (!(await mayDiscard())) return;
-	if (measuring) {
-		newRecording();
-	} else {
-		recording = null;
-		saved = true;
-		store.clear();
-		chart.setRecording(null, settings.get('span') * settings.get('sampleRate'));
-		trigger.setRecording(null);
-		chart.setFollow(true);
-	}
+	if (measuring) newRecording();
+	else clearRecording();
+	renderAll();
+}
+
+function clearRecording() {
+	recording = null;
+	saved = true;
+	store.clear();
+	chart.setRecording(null, settings.get('span') * settings.get('sampleRate'));
+	trigger.setRecording(null);
+	chart.setFollow(true);
 	renderAll();
 }
 
@@ -375,6 +405,24 @@ async function exporting(job) {
 	} finally {
 		done();
 	}
+}
+
+async function chooseCsv() {
+	const { view, selection } = chart;
+	const ranges = [
+		{ label: 'Everything', from: 0, to: recording.length },
+		{ label: 'Window', from: Math.max(0, Math.floor(view.from)), to: Math.min(recording.length, Math.ceil(view.to)) },
+		selection ? { label: 'Selection', ...selection } : null,
+	].filter(Boolean);
+	const range = await dialog(
+		'What to save as CSV?',
+		el('dl', {}, ranges.flatMap(({ label, from, to }) => [
+			el('dt', {}, label),
+			el('dd', {}, `${duration((to - from) / recording.sampleRate)}, about ${bytes(estimateCsvSize(to - from))}`),
+		])),
+		[{ label: 'Cancel', value: null }, ...ranges.map((r) => ({ label: r.label, value: r, primary: r === ranges.at(selection ? -1 : 0) }))],
+	);
+	if (range) await saveCsv(range);
 }
 
 async function saveCsv(range) {
@@ -621,20 +669,13 @@ function connectMenu() {
 function fileMenu() {
 	const none = !recording?.length;
 	const busy = measuring;
-	const all = none ? null : { from: 0, to: recording.length };
-	const visible = none ? null : { from: Math.max(0, Math.floor(chart.view.from)), to: Math.min(recording.length, Math.ceil(chart.view.to)) };
-	const size = (range) => (range ? `about ${bytes(estimateCsvSize(range.to - range.from))}` : undefined);
 	return [
 		menuItem('New', startOver, { hint: measuring ? 'Goes on from zero' : 'Empty chart, Start begins at zero', disabled: none }),
 		menuItem('Open …', () => { $('#filePicker').accept = IMPORT_ACCEPT; $('#filePicker').click(); }, { hint: '.nampio, .ppk2 or .ppk, or drop a file here', disabled: busy }),
 		menuTitle('Save'),
 		menuItem('Recording', saveNative, { hint: '.nampio, everything included', disabled: none || busy }),
 		menuItem('For Nordic Power Profiler', () => exporting(async () => { download(await exportPpk2(recording), fileName(recording, 'ppk2')); saved = true; }), { hint: '.ppk2', disabled: none || busy }),
-		menuTitle('CSV'),
-		menuItem('Everything', () => saveCsv(all), { hint: size(all), disabled: none || busy }),
-		menuItem('Window', () => saveCsv(visible), { hint: size(visible), disabled: none || busy }),
-		menuItem('Selection', () => saveCsv(chart.selection), { hint: size(chart.selection) ?? 'nothing selected', disabled: none || busy || !chart.selection }),
-		menuTitle('Picture'),
+		menuItem('CSV …', chooseCsv, { hint: 'Everything, the window or the selection', disabled: none || busy }),
 		menuItem('Chart as PNG', savePicture, { disabled: none }),
 	];
 }

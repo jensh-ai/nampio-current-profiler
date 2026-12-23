@@ -478,6 +478,9 @@ const steps = {
 		await page.selectOption('[aria-label="What a trigger does while measuring"]', 'single');
 		await page.click('#connect');
 		await page.click('.menu-item:has-text("Demo")');
+		await page.waitForSelector('.dialog');
+		await page.screenshot({ path: `${OUT}append-or-new.png` });
+		await page.click('.dialog button:text-is("Append")');
 		await page.waitForFunction(() => !document.querySelector('#run').disabled);
 		await page.click('#run');
 		await page.waitForFunction(() => document.querySelector('#runLabel').textContent === 'Stop');
@@ -560,6 +563,8 @@ const steps = {
 		const real = await seconds();
 		await page.click('#connect');
 		await page.click('.menu-item:has-text("Demo")');
+		await page.waitForSelector('.dialog:has-text("cannot be joined")');
+		await page.click('.dialog button:text-is("Keep it open")');
 		await page.waitForTimeout(500);
 		await page.click('#run');
 		await page.waitForSelector('.toast:has-text("cannot be joined")');
@@ -570,6 +575,78 @@ const steps = {
 		assert.equal(await page.locator('#imprint').isVisible(), true);
 		await page.click('#help');
 		await page.waitForSelector('.dialog:has-text("Source code")');
+		await context.close();
+	},
+
+	async 'CSV: everything, window or selection'() {
+		const { context, page } = await open();
+		await page.click('#emptyDemo');
+		await page.waitForTimeout(1300);
+		await page.click('#run');
+		await page.click('#fit');
+		await page.waitForTimeout(300);
+		const save = async (choice) => {
+			await page.click('#fileMenu');
+			if (choice === 'Selection') await page.screenshot({ path: `${OUT}file-menu-short.png` });
+			await page.click('.menu-item:has-text("CSV")');
+			if (choice === 'Selection') await page.screenshot({ path: `${OUT}csv.png` });
+			const [file] = await Promise.all([page.waitForEvent('download'), page.click(`.dialog button:text-is("${choice}")`)]);
+			await file.saveAs(`${OUT}test.csv`);
+			return readFileSync(`${OUT}test.csv`, 'utf8').split('\n').length;
+		};
+		const all = await save('Everything');
+		assert.equal(await page.locator('.dialog button:text-is("Selection")').count(), 0);
+		const box = await page.locator('#chart').boundingBox();
+		await page.keyboard.down('Shift');
+		await page.mouse.move(box.x + 300, box.y + 200);
+		await page.mouse.down();
+		await page.mouse.move(box.x + 500, box.y + 200, { steps: 4 });
+		await page.mouse.up();
+		await page.keyboard.up('Shift');
+		const part = await save('Selection');
+		assert.ok(part > 1000 && part < all / 4, `${part} of ${all}`);
+		await page.click('.spans button:text-is("100 ms")');
+		await page.waitForTimeout(200);
+		const visible = await save('Window');
+		assert.ok(Math.abs(visible - 10000) < 20, String(visible));
+		await context.close();
+	},
+
+	async 'connect: asks to append or to start a new recording'() {
+		const { context, page } = await open({}, { hardware: true });
+		const length = () => text(page, '#statusRight');
+		const connected = () => page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'PPK2');
+		await page.click('#emptyConnect');
+		await connected();
+		assert.equal(await page.locator('.dialog').count(), 0); // nothing is open yet
+		const record = async () => {
+			await page.click('#run');
+			await page.waitForTimeout(700);
+			await page.click('#run');
+			await page.waitForTimeout(500);
+		};
+		await record();
+		const first = await length();
+		// Plugged out and in again: reconnects by itself, and asks
+		const replug = async () => {
+			await page.evaluate(() => { window.__port.unplug(); });
+			await page.waitForFunction(() => document.querySelector('#connectLabel').textContent === 'Connect');
+			await page.evaluate(() => { window.__granted = [window.__port]; navigator.serial.dispatchEvent(new Event('connect')); });
+			await connected();
+			await page.waitForSelector('.dialog');
+		};
+		await replug();
+		await page.click('.dialog button:text-is("Append")');
+		assert.equal(await length(), first);
+		await replug();
+		const [file] = await Promise.all([page.waitForEvent('download'), page.click('.dialog button:text-is("Save, then new")')]);
+		assert.match(file.suggestedFilename(), /\.nampio$/);
+		await page.waitForFunction(() => document.querySelector('#statusRight').textContent === '');
+		await record();
+		await replug();
+		assert.equal(await page.locator('.dialog .primary').innerText(), 'New');
+		await page.click('.dialog .primary');
+		await page.waitForFunction(() => document.querySelector('#statusRight').textContent === '');
 		await context.close();
 	},
 
