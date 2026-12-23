@@ -27,8 +27,9 @@ asking.
 - **DC meter:** the present current and how much it varies, also
   without a recording
 - **Histogram:** how long each current flows, in the selection or the window
-- **Trigger** on current or a logic channel: jump from one trigger point to the
-  next and skip long sleep phases, keep the latest one in view, or stop after one
+- **Trigger** on rising, falling or both edges of the current or a logic
+  channel: jump from one trigger point to the next and skip long sleep phases,
+  keep the latest one in view, or stop after one
 - Live view, zoom and scroll with mouse, track pad and touch, overview of the
   whole recording, logarithmic axis, markers, full screen
 - The current recording is kept in the browser and survives a reload

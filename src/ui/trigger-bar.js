@@ -108,7 +108,7 @@ export class TriggerBar {
 			onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); } });
 
 		this.source = select('Trigger source', 'triggerSource', [['current', 'Current'], ...Array.from({ length: 8 }, (_, n) => [`D${n}`, `D${n}`])]);
-		this.edge = select('Trigger edge', 'triggerEdge', [['rising', '↑ rising'], ['falling', '↓ falling']]);
+		this.edge = select('Trigger edge', 'triggerEdge', [['rising', '↑ rising'], ['falling', '↓ falling'], ['both', '↕ both']]);
 		this.level = number('Trigger level in milliampere', (v) => this.#setLevel(v));
 		this.levelBox = el('label', { title: 'Can also be dragged at the left edge of the chart' }, 'Level ', this.level, ' mA');
 		this.auto = el('button', { type: 'button', title: 'Choose a level between the quiet and the active current of the window', onclick: () => this.#autoLevel() }, 'Auto');
@@ -119,7 +119,7 @@ export class TriggerBar {
 		this.next = el('button', { type: 'button', title: 'Next trigger point (N)', 'aria-label': 'Next trigger point', onclick: () => this.step(1) }, '▶');
 		$('#triggerBar').append(
 			this.source, this.edge, this.levelBox, this.auto,
-			el('label', { title: 'Only trigger after the signal was quiet for this long. Joins bursts to one trigger point.' }, 'after quiet ', this.quiet, ' ms'),
+			el('label', { title: 'An edge only counts if the signal stayed on the other side of the level for this long before. Joins bursts to one trigger point.' }, 'after quiet ', this.quiet, ' ms'),
 			this.mode, el('span', { class: 'gap' }),
 			el('span', { class: 'trigger-steps' }, this.previous, this.position, this.next));
 	}
@@ -162,6 +162,7 @@ export class TriggerBar {
 		this.#chart.trigger = on
 			? {
 				points: this.#scanner?.points ?? [],
+				falling: this.#scanner?.falling ?? [],
 				current: this.#isCurrent() ? this.#scanner.points[this.#current] : null,
 				level: this.#settings.get('triggerSource') === 'current' ? this.#settings.get('triggerLevel') : null,
 			}

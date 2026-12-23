@@ -275,6 +275,17 @@ const steps = {
 		await page.waitForTimeout(300);
 		assert.ok(Number(await position()) < total, await position());
 
+		// Both edges: the points of the rising and of the falling edges together
+		const points = async (edge) => {
+			await page.selectOption('[aria-label="Trigger edge"]', edge);
+			await page.waitForTimeout(300);
+			return Number((await position()).split('/').at(-1));
+		};
+		const [rising, falling, both] = [await points('rising'), await points('falling'), await points('both')];
+		assert.ok(rising > 0 && falling > 0 && both === rising + falling, `${rising} + ${falling} = ${both}`);
+		await page.screenshot({ path: `${OUT}trigger-both.png` });
+		await points('rising');
+
 		// Stop after one: a new recording ends by itself, showing the trigger
 		await page.fill('[aria-label="Trigger level in milliampere"]', '1');
 		await page.keyboard.press('Enter');

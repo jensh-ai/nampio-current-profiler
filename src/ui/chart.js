@@ -417,7 +417,7 @@ export class Chart extends Emitter {
 	// Arrow heads at the bottom of the plot, and a line for the current point.
 	#drawTriggers(ctx, plot) {
 		if (!this.trigger) return;
-		const { points, current } = this.trigger;
+		const { points, falling, current } = this.trigger;
 		const bottom = plot.top + plot.height;
 		ctx.fillStyle = ctx.strokeStyle = this.#colors.trigger;
 		let last = -Infinity;
@@ -426,9 +426,11 @@ export class Chart extends Emitter {
 			if (x - last < 2) continue;
 			last = x;
 			ctx.beginPath();
-			ctx.moveTo(x, bottom - 8);
-			ctx.lineTo(x - 4, bottom - 1);
-			ctx.lineTo(x + 4, bottom - 1);
+			// Arrow up for a rising edge, down for a falling one
+			const [tip, base] = falling[k] ? [bottom - 1, bottom - 8] : [bottom - 8, bottom - 1];
+			ctx.moveTo(x, tip);
+			ctx.lineTo(x - 4, base);
+			ctx.lineTo(x + 4, base);
 			ctx.fill();
 		}
 		if (current !== null) {

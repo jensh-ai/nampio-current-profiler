@@ -29,6 +29,24 @@ test('falling edge, and the signal has to leave the hysteresis', () => {
 	assert.deepEqual(find(record(3000, (i) => (i < 1000 ? 0 : (i - 1000) * 1e-5))), [1100]);
 });
 
+test('both edges, also while following a running recording', () => {
+	const signal = (i) => (i % 1000 < 500 ? 5e-3 : 1e-6);
+	const whole = new TriggerScanner(record(3000, signal), { ...config, edge: 'both' });
+	assert.deepEqual(whole.scan(), [500, 1000, 1500, 2000, 2500]);
+	assert.deepEqual(whole.falling, [true, false, true, false, true]);
+	const live = new Recording({ sampleRate: RATE });
+	const scanner = new TriggerScanner(live, { ...config, edge: 'both' });
+	for (let i = 0; i < 3000; i += 70) {
+		const n = Math.min(70, 3000 - i);
+		live.append(Float32Array.from({ length: n }, (_, k) => signal(i + k)), new Uint8Array(n));
+		scanner.scan();
+	}
+	assert.deepEqual(scanner.points, whole.points);
+	assert.deepEqual(scanner.falling, whole.falling);
+	// The quiet time holds for each edge: these pulses are too short to fall from
+	assert.deepEqual(find(record(3000, (i) => (i % 1000 < 50 && i > 50 ? 5e-3 : 0)), { edge: 'both' }), [1000, 2000]);
+});
+
 test('logic channels', () => {
 	const r = record(5000, () => 1e-6, (i) => (i % 1000 >= 700 ? 4 : 1));
 	assert.deepEqual(find(r, { source: 'D2' }), [700, 1700, 2700, 3700, 4700]);

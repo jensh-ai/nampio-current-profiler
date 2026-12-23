@@ -25,7 +25,7 @@ export const DEFAULTS = Object.freeze({
 	// trigger, see src/measure/trigger.js
 	triggerOn: false,
 	triggerSource: 'current', // 'current' | 'D0' ... 'D7'
-	triggerEdge: 'rising', // 'rising' | 'falling'
+	triggerEdge: 'rising', // 'rising' | 'falling' | 'both'
 	triggerLevel: 1e-3, // ampere
 	triggerQuiet: 0.01, // seconds
 	triggerMode: 'mark', // 'mark' | 'follow' | 'single'

@@ -12,14 +12,46 @@ const HYSTERESIS = 0.1; // part of the level the signal must fall below it again
 /**
  * Configuration: {
  *   source   'current', or a logic channel 'D0' ... 'D7'
- *   edge     'rising' | 'falling'
+ *   edge     'rising' | 'falling' | 'both'
  *   level    ampere, only for the current
- *   quiet    seconds the signal must have been on the idle side before
+ *   quiet    seconds the signal must have been on the other side before
  * }
  */
 export class TriggerScanner {
 	points = []; // sample indices, ascending
+	falling = []; // for every point: true if it is a falling edge
 	full = false; // more than MAX_TRIGGERS; the rest is not searched
+	#edges;
+
+	constructor(recording, config) {
+		this.#edges = (config.edge === 'both' ? ['rising', 'falling'] : [config.edge])
+			.map((edge) => ({ falling: edge === 'falling', scanner: new EdgeScanner(recording, { ...config, edge }), taken: 0 }));
+	}
+
+	/** Search the samples that were added since the last call. */
+	scan() {
+		if (this.full) return this.points;
+		const found = [];
+		for (const edge of this.#edges) {
+			const { points } = edge.scanner;
+			edge.scanner.scan();
+			for (; edge.taken < points.length; edge.taken++) found.push([points[edge.taken], edge.falling]);
+		}
+		// All edges have been searched up to the same sample, so what is new now
+		// comes after everything found before.
+		if (this.#edges.length > 1) found.sort((a, b) => a[0] - b[0]);
+		for (const [index, falling] of found) {
+			if (this.points.length >= MAX_TRIGGERS) break;
+			this.points.push(index);
+			this.falling.push(falling);
+		}
+		this.full = this.points.length >= MAX_TRIGGERS;
+		return this.points;
+	}
+}
+
+class EdgeScanner {
+	points = [];
 	#recording;
 	#position = 0;
 	#quietSince = -1; // start of the current quiet phase, -1 while active
@@ -56,11 +88,10 @@ export class TriggerScanner {
 		}
 	}
 
-	/** Search the samples that were added since the last call. */
 	scan() {
 		const end = this.#recording.length;
 		let i = this.#position;
-		while (i < end && !this.full) {
+		while (i < end && this.points.length < MAX_TRIGGERS) {
 			const chunk = this.#recording.chunks[Math.floor(i / CHUNK_SIZE)];
 			const local = i % CHUNK_SIZE;
 			const skipped = this.#skip(chunk, local, end - i);
@@ -81,10 +112,8 @@ export class TriggerScanner {
 					this.#quietSince = -1;
 				}
 			}
-			this.full = this.points.length >= MAX_TRIGGERS;
 		}
 		this.#position = i;
-		return this.points;
 	}
 
 	// Length of the largest block that starts here and cannot change the state.
